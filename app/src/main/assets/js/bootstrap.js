@@ -1224,25 +1224,31 @@
     if (fsDone[key]) return;
     fsDone[key] = true;
     if (document.fullscreenElement || pseudoEl) return;
-    var ua = navigator.userActivation;
-    if (!isTop || (ua && ua.isActive)) { enterFullscreen(v); return; }
+    enterFullscreen(v, isTop ? askAppForGesture : null);
+  }
+
+  function askAppForGesture(v) {
     pendingFs = v;
     report('want-fs');
+    // No answer from the app: settle for CSS fullscreen.
     setTimeout(function () {
-      if (pendingFs === v) { pendingFs = null; enterFullscreen(v); }
+      if (pendingFs === v) { pendingFs = null; pseudoFullscreen(v); }
     }, 1500);
   }
 
-  function enterFullscreen(v) {
+  // Tries the browser's real fullscreen; if refused, runs onRefused (or the CSS fallback).
+  function enterFullscreen(v, onRefused) {
     if (document.fullscreenElement || pseudoEl) return;
+    var refused = function () {
+      if (document.fullscreenElement || pseudoEl) return;
+      if (onRefused) onRefused(v);
+      else if (isTop) pseudoFullscreen(v);
+    };
     var target = playerContainer(v);
     var p = null;
     try { p = target.requestFullscreen ? target.requestFullscreen({ navigationUI: 'hide' }) : null; } catch (e) { p = null; }
-    if (p && p.catch) {
-      p.catch(function () { if (isTop) pseudoFullscreen(v); });
-    } else if (isTop) {
-      setTimeout(function () { if (!document.fullscreenElement) pseudoFullscreen(v); }, 300);
-    }
+    if (p && p.catch) p.catch(refused);
+    else setTimeout(function () { if (!document.fullscreenElement) refused(); }, 300);
   }
 
   function playerContainer(v) {
@@ -1348,7 +1354,7 @@
           if (cmd === 'fullscreen-go') {
             var pv = pendingFs || activeVideo();
             pendingFs = null;
-            if (pv) enterFullscreen(pv);
+            if (pv) enterFullscreen(pv, null);
             return pv ? 'ok' : 'novideo';
           }
           if (cmd === 'fsstate') return document.fullscreenEnabled ? 'enabled' : 'disabled';
@@ -1357,7 +1363,7 @@
           if (cmd === 'playpause') { if (v.paused) v.play().catch(noop); else v.pause(); }
           else if (cmd === 'play') v.play().catch(noop);
           else if (cmd === 'pause') v.pause();
-          else if (cmd === 'fullscreen') { fsDone[videoKey(v)] = true; enterFullscreen(v); }
+          else if (cmd === 'fullscreen') { fsDone[videoKey(v)] = true; enterFullscreen(v, null); }
           else if (cmd.indexOf('seek:') === 0) {
             var d = parseFloat(cmd.slice(5));
             if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + d));
