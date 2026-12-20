@@ -1,0 +1,1313 @@
+/*
+ * myTv page bootstrap. Injected at document start into every frame.
+ *
+ *  1. Desktop-Chrome disguise (so OTT sites serve the same player as on a laptop)
+ *  2. uBlock-Origin-compatible scriptlets (##+js(...) rules from the filter lists)
+ *  3. Cosmetic filtering (specific + generic element hiding)
+ *  4. YouTube ad skipper (what "YouTube ad blocker" extensions do)
+ *  5. Video quality preference (1080p) and auto fullscreen
+ */
+(function () {
+  'use strict';
+  var BRIDGE = '__CV_BRIDGE__';
+  var W = window;
+  try {
+    if (W[BRIDGE + '_on']) return;
+    Object.defineProperty(W, BRIDGE + '_on', { value: true });
+  } catch (e) { return; }
+  var bridge = W[BRIDGE];
+  if (!bridge || typeof bridge.rules !== 'function') return;
+  var cfg;
+  try { cfg = JSON.parse(bridge.rules(String(location.href))); } catch (e) { return; }
+
+  var isTop = (function () { try { return W.top === W; } catch (e) { return false; } })();
+  var noop = function () {};
+  var JSONparse = JSON.parse;
+  var JSONstringify = JSON.stringify;
+  var INVALID = {};
+  var ATTR = 'data-cv' + Math.random().toString(36).slice(2, 8);
+
+  // ------------------------------------------------------------------ helpers
+  function defineGetter(obj, prop, value) {
+    try {
+      Object.defineProperty(obj, prop, { configurable: true, enumerable: true, get: function () { return value; } });
+    } catch (e) {}
+  }
+  function onReady(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+    else fn();
+  }
+  function addStyle(css) {
+    if (!css) return null;
+    var style = document.createElement('style');
+    style.textContent = css;
+    var attach = function () {
+      var p = document.head || document.documentElement;
+      if (p) { p.appendChild(style); return true; }
+      return false;
+    };
+    if (!attach()) {
+      var mo = new MutationObserver(function () { if (attach()) mo.disconnect(); });
+      mo.observe(document, { childList: true, subtree: true });
+    }
+    return style;
+  }
+  function report(ev) { try { bridge.media(ev); } catch (e) {} }
+
+  // ------------------------------------------------------ 1. desktop disguise
+  if (cfg.desktop) {
+    var NP = Navigator.prototype;
+    defineGetter(NP, 'platform', 'Win32');
+    defineGetter(NP, 'maxTouchPoints', 0);
+    if (cfg.uaData) {
+      var M = String(cfg.major);
+      var full = M + '.0.0.0';
+      var brands = [
+        { brand: 'Google Chrome', version: M },
+        { brand: 'Chromium', version: M },
+        { brand: 'Not_A Brand', version: '24' }
+      ];
+      var uad = {
+        brands: brands,
+        mobile: false,
+        platform: 'Windows',
+        getHighEntropyValues: function () {
+          return Promise.resolve({
+            architecture: 'x86', bitness: '64', brands: brands, mobile: false, model: '',
+            platform: 'Windows', platformVersion: '15.0.0', uaFullVersion: full, wow64: false,
+            fullVersionList: brands.map(function (b) { return { brand: b.brand, version: b.version === '24' ? '24.0.0.0' : full }; }),
+            formFactors: ['Desktop']
+          });
+        },
+        toJSON: function () { return { brands: brands, mobile: false, platform: 'Windows' }; }
+      };
+      defineGetter(NP, 'userAgentData', uad);
+    }
+    var SP = Screen.prototype;
+    defineGetter(SP, 'width', 1920);
+    defineGetter(SP, 'height', 1080);
+    defineGetter(SP, 'availWidth', 1920);
+    defineGetter(SP, 'availHeight', 1040);
+    defineGetter(SP, 'colorDepth', 24);
+    defineGetter(SP, 'pixelDepth', 24);
+    // DPR 1 + 1920px layout => players choose 1080p, not 540p (TV density) or 4K (DPR 2).
+    defineGetter(W, 'devicePixelRatio', 1);
+    if (isTop) forceDesktopViewport();
+  }
+
+  function forceDesktopViewport() {
+    var content = 'width=1920';
+    var ensure = function () {
+      var metas = document.querySelectorAll('meta[name="viewport"]');
+      if (metas.length === 0) {
+        if (!document.documentElement) return;
+        var m = document.createElement('meta');
+        m.name = 'viewport';
+        m.content = content;
+        (document.head || document.documentElement).appendChild(m);
+      } else {
+        for (var i = 0; i < metas.length; i++) {
+          if (metas[i].getAttribute('content') !== content) metas[i].setAttribute('content', content);
+        }
+      }
+    };
+    ensure();
+    var mo = new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        if (m.type === 'attributes' || (m.target && m.target.nodeName === 'HEAD')) { ensure(); return; }
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          if (m.addedNodes[j].nodeName === 'META' || m.addedNodes[j].nodeName === 'HEAD') { ensure(); return; }
+        }
+      }
+    });
+    mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+    W.addEventListener('load', function () { setTimeout(function () { mo.disconnect(); }, 3000); });
+  }
+
+  // --------------------------------------------------------- codec preference
+  if (cfg.noAv1) {
+    var isAv1 = function (t) { return /av01|\bav1\b/i.test(String(t || '')); };
+    try {
+      var MS = W.MediaSource;
+      if (MS && MS.isTypeSupported) {
+        var origSupported = MS.isTypeSupported.bind(MS);
+        MS.isTypeSupported = function (t) { return isAv1(t) ? false : origSupported(t); };
+      }
+    } catch (e) {}
+    try {
+      var origCanPlay = HTMLMediaElement.prototype.canPlayType;
+      HTMLMediaElement.prototype.canPlayType = function (t) { return isAv1(t) ? '' : origCanPlay.call(this, t); };
+    } catch (e) {}
+    try {
+      var mc = navigator.mediaCapabilities;
+      if (mc && mc.decodingInfo) {
+        var origDecoding = mc.decodingInfo.bind(mc);
+        mc.decodingInfo = function (c) {
+          if (c && c.video && isAv1(c.video.contentType)) {
+            return Promise.resolve({ supported: false, smooth: false, powerEfficient: false });
+          }
+          return origDecoding(c);
+        };
+      }
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------------------- 2. scriptlets
+  var S = {};
+
+  function patternToRegex(pattern, defaultFlags) {
+    if (pattern === undefined || pattern === '') return /^/;
+    var m = /^\/(.+)\/([gimsu]*)$/.exec(pattern);
+    if (m) {
+      try { return new RegExp(m[1], m[2] || defaultFlags || ''); } catch (e) { return /[^\s\S]/; }
+    }
+    return new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), defaultFlags || '');
+  }
+  function needleMatcher(needle) {
+    var not = false;
+    needle = needle || '';
+    if (needle.charAt(0) === '!') { not = true; needle = needle.slice(1); }
+    var re = patternToRegex(needle);
+    return function (s) { return re.test(s) !== not; };
+  }
+  function splitSpace(s) { return s ? String(s).trim().split(/\s+/).filter(Boolean) : []; }
+  function varargs(args, from) {
+    var o = {};
+    for (var i = from; i + 1 < args.length; i += 2) o[args[i]] = args[i + 1];
+    return o;
+  }
+  function parseValue(raw, trusted) {
+    switch (raw) {
+      case undefined: return INVALID;
+      case 'undefined': return undefined;
+      case 'false': return false;
+      case 'true': return true;
+      case 'null': return null;
+      case "''": case '""': case 'emptyStr': return '';
+      case 'noopFunc': return function () {};
+      case 'trueFunc': return function () { return true; };
+      case 'falseFunc': return function () { return false; };
+      case 'throwFunc': return function () { throw new Error(); };
+      case 'noopCallbackFunc': return function () { return function () {}; };
+      case 'emptyArr': case '[]': return [];
+      case 'emptyObj': case '{}': return {};
+      case 'yes': case 'no': case 'on': case 'off': return raw;
+    }
+    if (/^-?\d+$/.test(raw)) {
+      var n = parseInt(raw, 10);
+      if (trusted || Math.abs(n) <= 0x7FFF) return n;
+    }
+    if (trusted) { try { return JSONparse(raw); } catch (e) { return raw; } }
+    return INVALID;
+  }
+
+  // Walk "a.b.c", trapping missing links so the final property is handled as soon as it exists.
+  function trapChain(owner, chain, finalize) {
+    var pos = chain.indexOf('.');
+    if (pos === -1) { finalize(owner, chain); return; }
+    var prop = chain.slice(0, pos), rest = chain.slice(pos + 1);
+    var v;
+    try { v = owner[prop]; } catch (e) { return; }
+    if (v !== null && (typeof v === 'object' || typeof v === 'function')) { trapChain(v, rest, finalize); return; }
+    var desc = Object.getOwnPropertyDescriptor(owner, prop);
+    if (desc && !desc.configurable) return;
+    var stored = v;
+    try {
+      Object.defineProperty(owner, prop, {
+        configurable: true,
+        enumerable: true,
+        get: function () { return stored; },
+        set: function (a) {
+          stored = a;
+          if (a !== null && (typeof a === 'object' || typeof a === 'function')) trapChain(a, rest, finalize);
+        }
+      });
+    } catch (e) {}
+  }
+
+  S['set-constant'] = function (chain, raw) {
+    if (!chain) return;
+    var value = parseValue(raw, this.trusted);
+    if (value === INVALID) return;
+    trapChain(W, chain, function (owner, prop) {
+      var desc = Object.getOwnPropertyDescriptor(owner, prop);
+      if (desc && !desc.configurable) { try { owner[prop] = value; } catch (e) {} return; }
+      try {
+        Object.defineProperty(owner, prop, { configurable: true, enumerable: true, get: function () { return value; }, set: noop });
+      } catch (e) {}
+    });
+  };
+
+  S['abort-on-property-read'] = function (chain) {
+    if (!chain) return;
+    trapChain(W, chain, function (owner, prop) {
+      try {
+        Object.defineProperty(owner, prop, {
+          configurable: true,
+          get: function () { throw new ReferenceError(ATTR); },
+          set: noop
+        });
+      } catch (e) {}
+    });
+  };
+
+  S['abort-on-property-write'] = function (prop) {
+    if (!prop) return;
+    trapChain(W, prop, function (owner, p) {
+      var value = owner[p];
+      try {
+        Object.defineProperty(owner, p, {
+          configurable: true,
+          get: function () { return value; },
+          set: function () { throw new ReferenceError(ATTR); }
+        });
+      } catch (e) {}
+    });
+  };
+
+  function guardedChain(chain, shouldAbort) {
+    trapChain(W, chain, function (owner, prop) {
+      var desc = Object.getOwnPropertyDescriptor(owner, prop) || {};
+      var value = desc.get ? undefined : owner[prop];
+      var getter = desc.get, setter = desc.set;
+      try {
+        Object.defineProperty(owner, prop, {
+          configurable: true,
+          get: function () {
+            if (shouldAbort()) throw new ReferenceError(ATTR);
+            return getter ? getter.call(this) : value;
+          },
+          set: function (a) {
+            if (shouldAbort()) throw new ReferenceError(ATTR);
+            if (setter) setter.call(this, a); else value = a;
+          }
+        });
+      } catch (e) {}
+    });
+  }
+
+  S['abort-current-script'] = function (target, needle) {
+    if (!target) return;
+    var match = needle ? needleMatcher(needle) : null;
+    var self = document.currentScript;
+    guardedChain(target, function () {
+      var e = document.currentScript;
+      if (!(e instanceof HTMLScriptElement) || e === self) return false;
+      if (!match) return true;
+      var text = (e.src ? e.src + '\n' : '') + (e.textContent || '');
+      return match(text);
+    });
+  };
+
+  S['abort-on-stack-trace'] = function (chain, needle) {
+    if (!chain) return;
+    var match = needleMatcher(needle);
+    guardedChain(chain, function () {
+      var stack = '';
+      try { stack = new Error().stack || ''; } catch (e) {}
+      return match(stack);
+    });
+  };
+
+  function wrapTimer(name, needle, delay) {
+    var match = needleMatcher(needle);
+    var delayNot = false, d = null;
+    if (delay) {
+      if (delay.charAt(0) === '!') { delayNot = true; delay = delay.slice(1); }
+      d = parseInt(delay, 10);
+      if (isNaN(d)) d = null;
+    }
+    var orig = W[name];
+    W[name] = new Proxy(orig, {
+      apply: function (t, th, args) {
+        var s = '';
+        try { s = String(args[0]); } catch (e) {}
+        var delayOk = d === null ? true : ((args[1] === d) !== delayNot);
+        if (match(s) && delayOk) args[0] = noop;
+        return Reflect.apply(t, th, args);
+      }
+    });
+  }
+  S['no-setTimeout-if'] = function (needle, delay) { wrapTimer('setTimeout', needle, delay); };
+  S['no-setInterval-if'] = function (needle, delay) { wrapTimer('setInterval', needle, delay); };
+
+  function adjustTimer(name, needle, delay, boost) {
+    var match = needleMatcher(needle);
+    var dl = delay === '*' ? null : parseInt(delay || '1000', 10);
+    var b = parseFloat(boost || '0.05');
+    if (!isFinite(b) || b < 0.001 || b > 50) b = 0.05;
+    W[name] = new Proxy(W[name], {
+      apply: function (t, th, args) {
+        var s = '';
+        try { s = String(args[0]); } catch (e) {}
+        if ((dl === null || args[1] === dl) && match(s)) args[1] = (args[1] || 0) * b;
+        return Reflect.apply(t, th, args);
+      }
+    });
+  }
+  S['adjust-setTimeout'] = function (n, d, b) { adjustTimer('setTimeout', n, d, b); };
+  S['adjust-setInterval'] = function (n, d, b) { adjustTimer('setInterval', n, d, b); };
+
+  S['prevent-addEventListener'] = function (type, needle) {
+    var mt = needleMatcher(type), mn = needleMatcher(needle);
+    var orig = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = new Proxy(orig, {
+      apply: function (t, th, args) {
+        var hs = '';
+        try { var h = args[1]; hs = String(typeof h === 'function' ? h : (h && h.handleEvent)); } catch (e) {}
+        if (mt(String(args[0])) && mn(hs)) return undefined;
+        return Reflect.apply(t, th, args);
+      }
+    });
+  };
+
+  // --- JSON pruning (uBO json-prune semantics: prune paths, all needle paths must exist)
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function findOwner(root, path, prune) {
+    var owner = root, chain = path;
+    for (;;) {
+      if (typeof owner !== 'object' || owner === null) return false;
+      var pos = chain.indexOf('.');
+      if (pos === -1) {
+        if (!prune) return has(owner, chain);
+        var modified = false;
+        if (chain === '*') {
+          for (var k in owner) { if (has(owner, k)) { delete owner[k]; modified = true; } }
+        } else if (has(owner, chain)) {
+          delete owner[chain];
+          modified = true;
+        }
+        return modified;
+      }
+      var prop = chain.slice(0, pos), next = chain.slice(pos + 1);
+      if (prop === '[-]' && Array.isArray(owner)) {
+        // Remove whole array entries in which the rest of the path exists.
+        var removed = false;
+        for (var ri = owner.length - 1; ri >= 0; ri--) {
+          if (findOwner(owner[ri], next, false)) {
+            if (!prune) return true;
+            owner.splice(ri, 1);
+            removed = true;
+          }
+        }
+        return removed;
+      }
+      if ((prop === '[]' && Array.isArray(owner)) || prop === '*') {
+        var found = false, keys = Object.keys(owner);
+        for (var i = 0; i < keys.length; i++) {
+          if (findOwner(owner[keys[i]], next, prune)) { found = true; if (!prune) return true; }
+        }
+        return found;
+      }
+      if (!has(owner, prop)) return false;
+      owner = owner[prop];
+      chain = next;
+    }
+  }
+  function pruneObj(obj, prunePaths, needlePaths) {
+    if (!obj || typeof obj !== 'object' || prunePaths.length === 0) return obj;
+    for (var i = 0; i < needlePaths.length; i++) if (!findOwner(obj, needlePaths[i], false)) return obj;
+    for (var j = 0; j < prunePaths.length; j++) findOwner(obj, prunePaths[j], true);
+    return obj;
+  }
+  function pruneText(text, pp, np) {
+    try {
+      var o = JSONparse(text);
+      return JSONstringify(pruneObj(o, pp, np));
+    } catch (e) { return text; }
+  }
+
+  S['json-prune'] = function (prune, needles) {
+    var pp = splitSpace(prune), np = splitSpace(needles);
+    JSON.parse = new Proxy(JSON.parse, {
+      apply: function (t, th, args) { return pruneObj(Reflect.apply(t, th, args), pp, np); }
+    });
+    try {
+      Response.prototype.json = new Proxy(Response.prototype.json, {
+        apply: function (t, th, args) {
+          return Reflect.apply(t, th, args).then(function (o) { return pruneObj(o, pp, np); });
+        }
+      });
+    } catch (e) {}
+  };
+
+  // --- fetch / XHR response rewriting
+  function requestDetails(args) {
+    var input = args[0], init = args[1] || {};
+    var d = { url: '', method: 'GET' };
+    if (typeof input === 'string' || (W.URL && input instanceof URL)) d.url = String(input);
+    else if (input && typeof input === 'object') { d.url = String(input.url || ''); d.method = input.method || 'GET'; }
+    if (init.method) d.method = String(init.method);
+    for (var k in init) if (typeof init[k] === 'string' && !(k in d)) d[k] = init[k];
+    return d;
+  }
+  function propsMatcher(str) {
+    if (!str || str === '*') return function () { return true; };
+    var conds = [];
+    String(str).split(/\s+/).forEach(function (tok) {
+      if (!tok) return;
+      var key = 'url', val = tok, i = tok.indexOf(':');
+      if (i > 0 && /^[a-zA-Z]+$/.test(tok.slice(0, i)) && !/^(https?|wss?|blob|data)$/i.test(tok.slice(0, i))) {
+        key = tok.slice(0, i);
+        val = tok.slice(i + 1);
+      }
+      conds.push({ key: key, re: patternToRegex(val) });
+    });
+    return function (d) {
+      for (var i = 0; i < conds.length; i++) {
+        var v = d[conds[i].key];
+        if (v === undefined || !conds[i].re.test(String(v))) return false;
+      }
+      return true;
+    };
+  }
+  function hookFetchResponse(test, transform) {
+    if (!W.fetch) return;
+    W.fetch = new Proxy(W.fetch, {
+      apply: function (t, th, args) {
+        var d = requestDetails(args);
+        var p = Reflect.apply(t, th, args);
+        if (!test(d)) return p;
+        return p.then(function (resp) {
+          return resp.clone().text().then(function (text) {
+            var out = transform(text);
+            if (out === text) return resp;
+            var r = new Response(out, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+            try {
+              Object.defineProperties(r, {
+                url: { value: resp.url }, type: { value: resp.type }, redirected: { value: resp.redirected }
+              });
+            } catch (e) {}
+            return r;
+          }).catch(function () { return resp; });
+        });
+      }
+    });
+  }
+  function hookXhrResponse(test, transformText, transformObj) {
+    var X = W.XMLHttpRequest;
+    if (!X) return;
+    var state = new WeakMap();
+    W.XMLHttpRequest = class extends X {
+      open(method, url) {
+        state.set(this, { details: { method: String(method), url: String(url) }, done: false, out: undefined });
+        return super.open.apply(this, arguments);
+      }
+      get response() {
+        var r = super.response;
+        var st = state.get(this);
+        if (!st || this.readyState !== 4 || !test(st.details)) return r;
+        if (st.done) return st.out;
+        var t = this.responseType;
+        var out = r;
+        if (t === '' || t === 'text') out = transformText(r);
+        else if (t === 'json' && transformObj) out = transformObj(r);
+        st.done = true;
+        st.out = out;
+        return out;
+      }
+      get responseText() {
+        var t = this.responseType;
+        if (t !== '' && t !== 'text') return super.responseText;
+        var st = state.get(this);
+        if (!st || this.readyState !== 4 || !test(st.details)) return super.responseText;
+        return this.response;
+      }
+    };
+  }
+
+  S['json-prune-fetch-response'] = function (prune, needles) {
+    var extra = varargs(arguments, 2);
+    var pp = splitSpace(prune), np = splitSpace(needles);
+    hookFetchResponse(propsMatcher(extra.propsToMatch), function (text) { return pruneText(text, pp, np); });
+  };
+  S['json-prune-xhr-response'] = function (prune, needles) {
+    var extra = varargs(arguments, 2);
+    var pp = splitSpace(prune), np = splitSpace(needles);
+    hookXhrResponse(propsMatcher(extra.propsToMatch),
+      function (text) { return pruneText(text, pp, np); },
+      function (obj) { return pruneObj(obj, pp, np); });
+  };
+  S['trusted-replace-fetch-response'] = function (pattern, replacement, props) {
+    if (!pattern) return;
+    var re = pattern === '*' ? /[\s\S]*/ : patternToRegex(pattern, 'gms');
+    hookFetchResponse(propsMatcher(props), function (text) { return text.replace(re, replacement || ''); });
+  };
+  S['trusted-replace-xhr-response'] = function (pattern, replacement, props) {
+    if (!pattern) return;
+    var re = pattern === '*' ? /[\s\S]*/ : patternToRegex(pattern, 'gms');
+    hookXhrResponse(propsMatcher(props), function (text) {
+      return typeof text === 'string' ? text.replace(re, replacement || '') : text;
+    }, null);
+  };
+
+  S['prevent-fetch'] = function (props, body) {
+    var match = propsMatcher(props);
+    if (!W.fetch) return;
+    W.fetch = new Proxy(W.fetch, {
+      apply: function (t, th, args) {
+        if (!match(requestDetails(args))) return Reflect.apply(t, th, args);
+        var text = body === 'emptyObj' ? '{}' : body === 'emptyArr' ? '[]' : '';
+        return Promise.resolve(new Response(text, { status: 200, statusText: 'OK' }));
+      }
+    });
+  };
+  S['prevent-xhr'] = function (props, body) {
+    var match = propsMatcher(props);
+    var X = W.XMLHttpRequest;
+    if (!X) return;
+    var blocked = new WeakMap();
+    W.XMLHttpRequest = class extends X {
+      open(method, url) {
+        if (match({ method: String(method), url: String(url) })) blocked.set(this, true);
+        return super.open.apply(this, arguments);
+      }
+      send() {
+        if (!blocked.get(this)) return super.send.apply(this, arguments);
+        var self = this;
+        var text = body === 'emptyObj' ? '{}' : body === 'emptyArr' ? '[]' : '';
+        try {
+          Object.defineProperties(this, {
+            readyState: { value: 4, configurable: true },
+            status: { value: 200, configurable: true },
+            statusText: { value: 'OK', configurable: true },
+            response: { value: this.responseType === 'json' ? JSONparse(text || 'null') : text, configurable: true },
+            responseText: { value: text, configurable: true }
+          });
+        } catch (e) {}
+        setTimeout(function () {
+          ['readystatechange', 'load', 'loadend'].forEach(function (n) { self.dispatchEvent(new Event(n)); });
+        }, 1);
+      }
+    };
+  };
+
+  // --- DOM scriptlets
+  function domRepeat(run) {
+    onReady(function () {
+      run();
+      var t = 0;
+      var mo = new MutationObserver(function () {
+        if (!t) t = setTimeout(function () { t = 0; run(); }, 100);
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    });
+  }
+  S['remove-attr'] = function (attrs, selector) {
+    if (!attrs) return;
+    var list = attrs.split(/\s*\|\s*/);
+    var sel = selector || list.map(function (a) { return '[' + a + ']'; }).join(',');
+    domRepeat(function () {
+      try {
+        document.querySelectorAll(sel).forEach(function (el) { list.forEach(function (a) { el.removeAttribute(a); }); });
+      } catch (e) {}
+    });
+  };
+  S['remove-class'] = function (classes, selector) {
+    if (!classes) return;
+    var list = classes.split(/\s*\|\s*/);
+    var sel = selector || list.map(function (c) { return '.' + c; }).join(',');
+    domRepeat(function () {
+      try {
+        document.querySelectorAll(sel).forEach(function (el) { list.forEach(function (c) { el.classList.remove(c); }); });
+      } catch (e) {}
+    });
+  };
+  S['set-attr'] = function (selector, attr, value) {
+    if (!selector || !attr) return;
+    domRepeat(function () {
+      try {
+        document.querySelectorAll(selector).forEach(function (el) {
+          if (el.getAttribute(attr) !== (value || '')) el.setAttribute(attr, value || '');
+        });
+      } catch (e) {}
+    });
+  };
+  function observeNodes(nodeName, handle) {
+    var name = String(nodeName || '').toLowerCase();
+    var reName = /^\/.+\/[a-z]*$/.test(name) ? patternToRegex(nodeName) : null;
+    var nameOk = function (n) {
+      var nn = n.nodeName.toLowerCase();
+      return reName ? reName.test(nn) : nn === name;
+    };
+    var mo = new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var added = muts[i].addedNodes;
+        for (var j = 0; j < added.length; j++) if (nameOk(added[j])) handle(added[j]);
+      }
+    });
+    mo.observe(document, { childList: true, subtree: true });
+    W.addEventListener('load', function () { setTimeout(function () { mo.disconnect(); }, 5000); });
+  }
+  S['remove-node-text'] = function (nodeName, pattern) {
+    var re = patternToRegex(pattern);
+    observeNodes(nodeName, function (n) { if (re.test(n.textContent)) n.textContent = ''; });
+  };
+  S['trusted-replace-node-text'] = function (nodeName, pattern, replacement) {
+    var extra = varargs(arguments, 3);
+    var re = patternToRegex(pattern, 'gms');
+    var cond = extra.condition ? patternToRegex(extra.condition) : null;
+    var excl = extra.excludes ? patternToRegex(extra.excludes) : null;
+    var remaining = parseInt(extra.sedCount || '0', 10) || 0;
+    var limited = remaining > 0;
+    observeNodes(nodeName, function (n) {
+      if (limited && remaining <= 0) return;
+      var text = n.textContent;
+      if (cond && !cond.test(text)) return;
+      if (excl && excl.test(text)) return;
+      re.lastIndex = 0;
+      var out = text.replace(re, replacement || '');
+      if (out === text) return;
+      n.textContent = out;
+      remaining--;
+    });
+  };
+
+  // YouTube grabs a pristine fetch() from a fresh iframe; hand it our hooked one instead.
+  S['trusted-prevent-dom-bypass'] = function (methodPath, targetProp) {
+    if (!methodPath || !targetProp) return;
+    var i = methodPath.lastIndexOf('.');
+    var owner = W;
+    methodPath.slice(0, i).split('.').forEach(function (k) { if (owner) owner = owner[k]; });
+    var method = methodPath.slice(i + 1);
+    if (!owner || typeof owner[method] !== 'function') return;
+    var copy = function (cw) {
+      var parts = targetProp.split('.');
+      var src = W, dst = cw;
+      for (var k = 0; k < parts.length - 1; k++) {
+        src = src[parts[k]];
+        dst = dst[parts[k]];
+        if (!src || !dst) return;
+      }
+      var last = parts[parts.length - 1];
+      try {
+        Object.defineProperty(dst, last, { value: src[last], configurable: true, writable: true });
+      } catch (e) {
+        try { dst[last] = src[last]; } catch (e2) {}
+      }
+    };
+    owner[method] = new Proxy(owner[method], {
+      apply: function (t, th, args) {
+        var node = args[0], frames = [];
+        if (node instanceof HTMLIFrameElement) frames = [node];
+        else if (node && node.nodeType === 1 && node.querySelectorAll) frames = node.querySelectorAll('iframe');
+        var r = Reflect.apply(t, th, args);
+        for (var f = 0; f < frames.length; f++) {
+          try { var cw = frames[f].contentWindow; if (cw) copy(cw); } catch (e) {}
+        }
+        return r;
+      }
+    });
+  };
+
+  // --- uBO "JSONPath" object editing (used by trusted-edit-inbound-object)
+  //   path steps: .name  ..name (descendant)  .* / [*]  [n]  ["name"]  [?filter]  [?!filter]
+  //   filters:    [?.a.b]  [?.a=="x"]  [?.a*="x"]  [?.a^="x"]  [?.a$="x"]  [?.a=/re/]  [?.a!=1]
+  //   edits:      path+={json}  path=json  path=repl({"regex":"..","replacement":".."})  (none = delete)
+  function compileJsonEdit(src) {
+    var depth = 0, quote = '', assignAt = -1;
+    for (var i = 0; i < src.length; i++) {
+      var c = src[i];
+      if (quote) { if (c === '\\') { i++; continue; } if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") { quote = c; continue; }
+      if (c === '[') depth++;
+      else if (c === ']') depth--;
+      else if (c === '=' && depth === 0) { assignAt = i; break; }
+    }
+    var pathStr = src, op = 'delete', rhs = '';
+    if (assignAt >= 0) {
+      if (src[assignAt - 1] === '+') { op = 'merge'; pathStr = src.slice(0, assignAt - 1); }
+      else { op = 'set'; pathStr = src.slice(0, assignAt); }
+      rhs = src.slice(assignAt + 1).trim();
+    }
+    var steps = parsePath(pathStr.trim());
+    if (!steps) return null;
+    var value, replRe = null, replWith = '';
+    try {
+      if (op === 'set' && /^repl\(/.test(rhs) && rhs.charAt(rhs.length - 1) === ')') {
+        op = 'repl';
+        var spec = JSONparse(rhs.slice(5, -1));
+        // In JSON "\b" is a backspace; filter authors mean the regex word boundary.
+        replRe = toRegex(String(spec.regex).replace(/\u0008/g, '\\b'), '');
+        replWith = spec.replacement || '';
+      } else if (op !== 'delete') {
+        value = JSONparse(rhs);
+      }
+    } catch (e) { return null; }
+    return {
+      select: function (root) { return evalSteps([{ v: root, p: null, k: null }], steps); },
+      apply: function (nodes) {
+        for (var n = 0; n < nodes.length; n++) {
+          var node = nodes[n];
+          if (op === 'merge') {
+            if (node.v && typeof node.v === 'object') {
+              var src2 = JSONparse(JSONstringify(value));
+              for (var key in src2) node.v[key] = src2[key];
+            }
+          } else if (op === 'set') {
+            if (node.p) node.p[node.k] = JSONparse(JSONstringify(value));
+          } else if (op === 'repl') {
+            if (node.p && typeof node.v === 'string') { replRe.lastIndex = 0; node.p[node.k] = node.v.replace(replRe, replWith); }
+          } else if (node.p) {
+            if (Array.isArray(node.p)) node.p.splice(node.k, 1); else delete node.p[node.k];
+          }
+        }
+      }
+    };
+  }
+  function toRegex(s, defFlags) {
+    var m = /^\/(.+)\/([gimsu]*)$/.exec(String(s));
+    return m ? new RegExp(m[1], m[2] || defFlags) : new RegExp(String(s), defFlags);
+  }
+  function parsePath(s) {
+    var steps = [], i = 0;
+    while (i < s.length) {
+      if (s.startsWith('..', i)) {
+        i += 2;
+        var m1 = /^[^.[\]]+/.exec(s.slice(i));
+        if (!m1) return null;
+        steps.push({ t: 'desc', k: m1[0] });
+        i += m1[0].length;
+      } else if (s[i] === '.') {
+        i++;
+        var m2 = /^[^.[\]]+/.exec(s.slice(i));
+        if (!m2) return null;
+        steps.push(m2[0] === '*' ? { t: 'all' } : { t: 'child', k: m2[0] });
+        i += m2[0].length;
+      } else if (s[i] === '[') {
+        var end = matchBracket(s, i);
+        if (end < 0) return null;
+        var inner = s.slice(i + 1, end);
+        i = end + 1;
+        if (inner.charAt(0) === '?') {
+          var f = parseFilter(inner.slice(1));
+          if (!f) return null;
+          steps.push({ t: 'filter', f: f });
+        } else if (inner === '*') {
+          steps.push({ t: 'all' });
+        } else if (/^-?\d+$/.test(inner)) {
+          steps.push({ t: 'index', n: parseInt(inner, 10) });
+        } else if (/^(["']).*\1$/.test(inner)) {
+          steps.push({ t: 'child', k: inner.slice(1, -1) });
+        } else {
+          return null;
+        }
+      } else {
+        var m3 = /^[^.[\]]+/.exec(s.slice(i));
+        if (!m3) return null;
+        steps.push({ t: 'child', k: m3[0] });
+        i += m3[0].length;
+      }
+    }
+    return steps;
+  }
+  function matchBracket(s, start) {
+    var depth = 0, quote = '';
+    for (var i = start; i < s.length; i++) {
+      var c = s[i];
+      if (quote) { if (c === '\\') { i++; continue; } if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '[') depth++;
+      else if (c === ']') { depth--; if (depth === 0) return i; }
+    }
+    return -1;
+  }
+  function parseFilter(expr) {
+    var negate = false;
+    if (expr.charAt(0) === '!') { negate = true; expr = expr.slice(1); }
+    var m = /^((?:\.\.?[^.[\]=!*^$<>~]+|\[\d+\])+)\s*(==|!=|\*=|\^=|\$=|<=|>=|<|>|=)?\s*([\s\S]*)$/.exec(expr);
+    if (!m) return null;
+    var steps = parsePath(m[1]);
+    if (!steps) return null;
+    var op = m[2] || '', raw = m[3], val;
+    if (op) {
+      if (op === '=') {
+        try { val = toRegex(raw, ''); } catch (e) { return null; }
+      } else {
+        try { val = JSONparse(raw); } catch (e) { val = raw; }
+      }
+    }
+    return function (v) {
+      var hits = evalSteps([{ v: v, p: null, k: null }], steps);
+      var ok = false;
+      for (var h = 0; h < hits.length && !ok; h++) {
+        var x = hits[h].v;
+        switch (op) {
+          case '': ok = true; break;
+          case '==': ok = x === val; break;
+          case '!=': ok = x !== val; break;
+          case '*=': ok = typeof x === 'string' && x.indexOf(val) >= 0; break;
+          case '^=': ok = typeof x === 'string' && x.indexOf(val) === 0; break;
+          case '$=': ok = typeof x === 'string' && x.slice(-String(val).length) === String(val); break;
+          case '<': ok = x < val; break;
+          case '>': ok = x > val; break;
+          case '<=': ok = x <= val; break;
+          case '>=': ok = x >= val; break;
+          case '=': ok = val.test(String(x)); break;
+        }
+      }
+      return ok !== negate;
+    };
+  }
+  function evalSteps(nodes, steps) {
+    for (var s = 0; s < steps.length && nodes.length; s++) {
+      var st = steps[s], out = [];
+      for (var n = 0; n < nodes.length; n++) {
+        var v = nodes[n].v;
+        if (st.t === 'filter') { if (st.f(v)) out.push(nodes[n]); continue; }
+        if (v === null || typeof v !== 'object') continue;
+        if (st.t === 'child') {
+          if (has(v, st.k)) out.push({ v: v[st.k], p: v, k: st.k });
+        } else if (st.t === 'index') {
+          if (Array.isArray(v)) {
+            var ix = st.n < 0 ? v.length + st.n : st.n;
+            if (ix >= 0 && ix < v.length) out.push({ v: v[ix], p: v, k: ix });
+          }
+        } else if (st.t === 'all') {
+          Object.keys(v).forEach(function (k) { out.push({ v: v[k], p: v, k: k }); });
+        } else if (st.t === 'desc') {
+          collectDesc(v, st.k, out, 0);
+        }
+      }
+      nodes = out;
+    }
+    return nodes;
+  }
+  function collectDesc(v, key, out, depth) {
+    if (v === null || typeof v !== 'object' || depth > 32) return;
+    var keys = Object.keys(v);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === key) out.push({ v: v[k], p: v, k: k });
+      collectDesc(v[k], key, out, depth + 1);
+    }
+  }
+
+  S['trusted-edit-inbound-object'] = function (chain, argPos, jsonq) {
+    if (!chain || !jsonq) return;
+    var pos = parseInt(argPos, 10) || 0;
+    var q = compileJsonEdit(jsonq);
+    if (!q) return;
+    trapChain(W, chain, function (owner, prop) {
+      var fn = owner[prop];
+      if (typeof fn !== 'function') return;
+      owner[prop] = new Proxy(fn, {
+        apply: function (t, th, args) {
+          var a = args[pos];
+          if (a && typeof a === 'object') {
+            try {
+              if (q.select(a).length) {
+                var clone = JSONparse(JSONstringify(a));
+                q.apply(q.select(clone));
+                args[pos] = clone;
+              }
+            } catch (e) {}
+          }
+          return Reflect.apply(t, th, args);
+        }
+      });
+    });
+  };
+  S['trusted-edit-outbound-object'] = function (chain, jsonq) {
+    if (!chain || !jsonq) return;
+    var q = compileJsonEdit(jsonq);
+    if (!q) return;
+    trapChain(W, chain, function (owner, prop) {
+      var fn = owner[prop];
+      if (typeof fn !== 'function') return;
+      owner[prop] = new Proxy(fn, {
+        apply: function (t, th, args) {
+          var r = Reflect.apply(t, th, args);
+          if (r && typeof r === 'object') { try { q.apply(q.select(r)); } catch (e) {} }
+          return r;
+        }
+      });
+    });
+  };
+
+  // --- misc scriptlets
+  function storageSet(store, key, value, trusted) {
+    if (!key) return;
+    try {
+      if (value === '$remove$') { store.removeItem(key); return; }
+      var allowed = { 'undefined': 1, 'false': 1, 'true': 1, 'null': 1, '': 1, 'emptyArr': 1, 'emptyObj': 1, 'yes': 1, 'no': 1, 'on': 1, 'off': 1 };
+      if (!trusted && !has(allowed, value) && !/^\d+$/.test(value)) return;
+      var v = value === 'emptyArr' ? '[]' : value === 'emptyObj' ? '{}' : value;
+      store.setItem(key, v);
+    } catch (e) {}
+  }
+  S['set-local-storage-item'] = function (k, v) { storageSet(W.localStorage, k, v, this.trusted); };
+  S['set-session-storage-item'] = function (k, v) { storageSet(W.sessionStorage, k, v, this.trusted); };
+  S['set-cookie'] = function (name, value, path) {
+    if (!name) return;
+    try {
+      document.cookie = encodeURIComponent(name) + '=' + encodeURIComponent(value || '') + '; path=' + (path || '/');
+    } catch (e) {}
+  };
+  S['no-window-open-if'] = function (needle) {
+    var match = needleMatcher(needle);
+    W.open = new Proxy(W.open, {
+      apply: function (t, th, args) {
+        if (match(String(args[0] || ''))) return null;
+        return Reflect.apply(t, th, args);
+      }
+    });
+  };
+  S['noeval-if'] = function (needle) {
+    var match = needleMatcher(needle);
+    W.eval = new Proxy(W.eval, {
+      apply: function (t, th, args) {
+        if (match(String(args[0]))) return undefined;
+        return Reflect.apply(t, th, args);
+      }
+    });
+  };
+
+  var ALIASES = {
+    'set': 'set-constant', 'trusted-set-constant': 'set-constant', 'trusted-set': 'set-constant',
+    'aopr': 'abort-on-property-read', 'aopw': 'abort-on-property-write',
+    'acs': 'abort-current-script', 'acis': 'abort-current-script', 'abort-current-inline-script': 'abort-current-script',
+    'aost': 'abort-on-stack-trace',
+    'nostif': 'no-setTimeout-if', 'prevent-setTimeout': 'no-setTimeout-if', 'setTimeout-defuser': 'no-setTimeout-if',
+    'nosiif': 'no-setInterval-if', 'prevent-setInterval': 'no-setInterval-if', 'setInterval-defuser': 'no-setInterval-if',
+    'nano-stb': 'adjust-setTimeout', 'nano-setTimeout-booster': 'adjust-setTimeout',
+    'nano-sib': 'adjust-setInterval', 'nano-setInterval-booster': 'adjust-setInterval',
+    'aeld': 'prevent-addEventListener', 'addEventListener-defuser': 'prevent-addEventListener',
+    'no-fetch-if': 'prevent-fetch', 'no-xhr-if': 'prevent-xhr',
+    'ra': 'remove-attr', 'rc': 'remove-class',
+    'nowoif': 'no-window-open-if', 'prevent-window-open': 'no-window-open-if', 'window.open-defuser': 'no-window-open-if',
+    'rmnt': 'remove-node-text', 'rpnt': 'trusted-replace-node-text', 'replace-node-text': 'trusted-replace-node-text',
+    'trusted-rpnt': 'trusted-replace-node-text',
+    'trusted-set-local-storage-item': 'set-local-storage-item',
+    'trusted-set-session-storage-item': 'set-session-storage-item',
+    'trusted-set-cookie': 'set-cookie',
+    'prevent-eval-if': 'noeval-if',
+    'trusted-rpfr': 'trusted-replace-fetch-response', 'trusted-rpxr': 'trusted-replace-xhr-response'
+  };
+
+  function runScriptlet(name, args) {
+    name = String(name).replace(/\.js$/, '');
+    var key = ALIASES[name] || name;
+    var fn = S[key];
+    if (!fn) return;
+    fn.apply({ trusted: name.indexOf('trusted-') === 0 }, args);
+  }
+
+  if (cfg.scriptlets) {
+    for (var si = 0; si < cfg.scriptlets.length; si++) {
+      var sc = cfg.scriptlets[si];
+      try { runScriptlet(sc[0], sc.slice(1)); } catch (e) {}
+    }
+  }
+
+  // ---------------------------------------------------- 3. cosmetic filtering
+  if (cfg.css) addStyle(cfg.css);
+  if (cfg.generic && typeof bridge.generic === 'function') genericHiding();
+
+  function genericHiding() {
+    var seen = new Set(), pending = [], style = null, css = '', timer = 0;
+    var push = function (k) {
+      if (seen.size > 6000 || seen.has(k)) return;
+      seen.add(k);
+      pending.push(k);
+    };
+    var visit = function (el) {
+      if (el.id) push('#' + el.id);
+      var cl = el.classList;
+      if (cl) for (var i = 0; i < cl.length; i++) push('.' + cl[i]);
+    };
+    var collect = function (root) {
+      if (root.nodeType !== 1) return;
+      visit(root);
+      var els = root.querySelectorAll('[id],[class]');
+      for (var i = 0; i < els.length && i < 3000; i++) visit(els[i]);
+    };
+    var flush = function () {
+      timer = 0;
+      if (!pending.length) return;
+      var batch = pending;
+      pending = [];
+      var out = '';
+      try { out = bridge.generic(String(location.href), JSONstringify(batch)); } catch (e) {}
+      if (!out) return;
+      css += out;
+      if (!style) style = addStyle(css); else style.textContent = css;
+    };
+    onReady(function () {
+      if (document.documentElement) collect(document.documentElement);
+      flush();
+      var mo = new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) collect(added[j]);
+        }
+        if (pending.length && !timer) timer = setTimeout(flush, 400);
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    });
+  }
+
+  // --------------------------------------------------------- 4. YouTube
+  if (cfg.yt && isTop) youtube();
+
+  function youtube() {
+    if (cfg.hd) {
+      try {
+        var now = Date.now();
+        localStorage.setItem('yt-player-quality', JSONstringify({
+          data: JSONstringify({ quality: 1080, previousQuality: 1080 }),
+          expiration: now + 30 * 86400000,
+          creation: now
+        }));
+      } catch (e) {}
+    }
+    var wasAd = false, savedMuted = false, lastQualityKey = '';
+    var SKIP = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button';
+    setInterval(function () {
+      var player = document.getElementById('movie_player');
+      if (!player) return;
+      var video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+      var ad = cfg.ytAds && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+      if (ad && video) {
+        if (!wasAd) { wasAd = true; savedMuted = video.muted; }
+        video.muted = true;
+        var skip = player.querySelector(SKIP);
+        if (skip) skip.click();
+        if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.3) {
+          try { video.currentTime = video.duration - 0.1; } catch (e) {}
+        }
+        try { video.playbackRate = 16; } catch (e) {}
+      } else if (wasAd && video) {
+        wasAd = false;
+        video.muted = savedMuted;
+        try { video.playbackRate = 1; } catch (e) {}
+      }
+      if (cfg.ytAds) {
+        var close = document.querySelector('.ytp-ad-overlay-close-button');
+        if (close) close.click();
+        var enforcement = document.querySelector('ytd-enforcement-message-view-model');
+        if (enforcement) {
+          var dlg = enforcement.closest('tp-yt-paper-dialog') || enforcement;
+          dlg.remove();
+          var backdrop = document.querySelector('tp-yt-iron-overlay-backdrop');
+          if (backdrop) backdrop.remove();
+          if (video && video.paused) video.play().catch(noop);
+        }
+      }
+      if (cfg.hd && !ad) ytQuality(player);
+    }, 300);
+
+    function ytQuality(player) {
+      if (typeof player.getAvailableQualityLevels !== 'function') return;
+      var levels = player.getAvailableQualityLevels() || [];
+      if (!levels.length) return;
+      var vd = player.getVideoData ? player.getVideoData() : null;
+      var key = ((vd && vd.video_id) || '') + ':' + levels.join(',');
+      if (key === lastQualityKey) return;
+      var order = ['hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+      var target = null;
+      for (var i = 0; i < order.length; i++) if (levels.indexOf(order[i]) >= 0) { target = order[i]; break; }
+      if (!target) return;
+      try {
+        if (player.setPlaybackQualityRange) player.setPlaybackQualityRange(target, target);
+        if (player.setPlaybackQuality) player.setPlaybackQuality(target);
+      } catch (e) {}
+      lastQualityKey = key;
+    }
+  }
+
+  // ------------------------------------------- 5a. generic player quality hooks
+  if (cfg.hd) playerHooks();
+
+  function trapGlobal(name, cb) {
+    var cur = W[name];
+    if (cur) { try { cb(cur); } catch (e) {} return; }
+    try {
+      Object.defineProperty(W, name, {
+        configurable: true,
+        enumerable: true,
+        get: function () { return cur; },
+        set: function (v) { cur = v; try { cb(v); } catch (e) {} }
+      });
+    } catch (e) {}
+  }
+
+  function playerHooks() {
+    // hls.js: start at a high bandwidth estimate and cap at <= 1080p.
+    trapGlobal('Hls', function (Hls) {
+      if (!Hls || !Hls.prototype || Hls.prototype[ATTR]) return;
+      Object.defineProperty(Hls.prototype, ATTR, { value: true });
+      try {
+        var dc = Hls.DefaultConfig;
+        if (dc) { dc.abrEwmaDefaultEstimate = 2e7; dc.capLevelToPlayerSize = false; }
+      } catch (e) {}
+      var load = Hls.prototype.loadSource;
+      if (!load) return;
+      Hls.prototype.loadSource = function () {
+        var hls = this;
+        try {
+          hls.on(Hls.Events.MANIFEST_PARSED, function (ev, data) {
+            var levels = (data && data.levels) || hls.levels || [];
+            var cap = -1, best = -1;
+            for (var i = 0; i < levels.length; i++) {
+              var h = levels[i].height || 0;
+              if (h <= 1080 && h >= best) { best = h; cap = i; }
+            }
+            if (cap >= 0) hls.autoLevelCapping = cap;
+          });
+        } catch (e) {}
+        return load.apply(this, arguments);
+      };
+    });
+    // Shaka Player: high initial bandwidth estimate and a 1080p ceiling.
+    trapGlobal('shaka', function (shaka) {
+      var patch = function () {
+        var P = shaka && shaka.Player;
+        if (!P || !P.prototype) return false;
+        if (P.prototype[ATTR]) return true;
+        Object.defineProperty(P.prototype, ATTR, { value: true });
+        var load = P.prototype.load;
+        P.prototype.load = function () {
+          try { this.configure({ abr: { defaultBandwidthEstimate: 2e7, restrictions: { maxHeight: 1080 } } }); } catch (e) {}
+          return load.apply(this, arguments);
+        };
+        return true;
+      };
+      if (!patch()) {
+        var tries = 0;
+        var t = setInterval(function () { if (patch() || ++tries > 40) clearInterval(t); }, 250);
+      }
+    });
+  }
+
+  // ------------------------------------- 5b. fullscreen, keep-awake, remote control
+  var pseudoEl = null, pseudoStyle = null, lastBeat = 0;
+  var fsDone = {};
+
+  function isMainVideo(v) {
+    if (!(v instanceof HTMLVideoElement) || v.muted) return false;
+    var longEnough = !isFinite(v.duration) || v.duration > 45;
+    var r = v.getBoundingClientRect();
+    return longEnough && r.width * r.height > W.innerWidth * W.innerHeight * 0.12;
+  }
+
+  document.addEventListener('playing', function (e) {
+    var v = e.target;
+    if (!isMainVideo(v)) return;
+    lastBeat = Date.now();
+    report('playing');
+    if (cfg.fs) goFullscreen(v);
+  }, true);
+  document.addEventListener('timeupdate', function (e) {
+    var v = e.target;
+    if (v instanceof HTMLVideoElement && !v.paused && Date.now() - lastBeat > 20000 && isMainVideo(v)) {
+      lastBeat = Date.now();
+      report('playing');
+    }
+  }, true);
+  ['pause', 'ended'].forEach(function (n) {
+    document.addEventListener(n, function (e) { if (isMainVideo(e.target)) report('paused'); }, true);
+  });
+  document.addEventListener('fullscreenchange', function () {
+    report(document.fullscreenElement ? 'fs-on' : (pseudoEl ? 'fs-on' : 'fs-off'));
+  });
+
+  function videoKey(v) { return (v.currentSrc || v.src || '') + '|' + Math.round(v.duration || 0); }
+
+  function goFullscreen(v) {
+    var key = videoKey(v);
+    if (fsDone[key]) return;
+    fsDone[key] = true;
+    if (document.fullscreenElement || pseudoEl) return;
+    var target = playerContainer(v);
+    var p = null;
+    try { p = target.requestFullscreen ? target.requestFullscreen() : null; } catch (e) { p = null; }
+    if (p && p.catch) {
+      p.catch(function () { if (isTop) pseudoFullscreen(v); });
+    } else if (isTop) {
+      setTimeout(function () { if (!document.fullscreenElement) pseudoFullscreen(v); }, 300);
+    }
+  }
+
+  function playerContainer(v) {
+    if (cfg.yt) {
+      var mp = document.getElementById('movie_player');
+      if (mp && mp.contains(v)) return mp;
+    }
+    var el = v, r = v.getBoundingClientRect();
+    for (var i = 0; i < 6 && el.parentElement && el.parentElement !== document.body; i++) {
+      var pr = el.parentElement.getBoundingClientRect();
+      if (pr.width > r.width * 1.15 || pr.height > r.height * 1.3) break;
+      el = el.parentElement;
+    }
+    return el;
+  }
+
+  // Fullscreen without a user gesture is refused by the browser, so fall back to CSS fullscreen.
+  function pseudoFullscreen(v) {
+    pseudoEl = v;
+    v.setAttribute(ATTR, '');
+    document.documentElement.setAttribute(ATTR + '-root', '');
+    if (!pseudoStyle) {
+      pseudoStyle = addStyle(
+        '[' + ATTR + ']{position:fixed!important;left:0!important;top:0!important;width:100vw!important;' +
+        'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
+        'z-index:2147483647!important;background:#000!important;object-fit:contain!important;transform:none!important}' +
+        'html[' + ATTR + '-root],html[' + ATTR + '-root] body{overflow:hidden!important}'
+      );
+    }
+    report('fs-on');
+  }
+  function exitPseudo() {
+    if (!pseudoEl) return;
+    pseudoEl.removeAttribute(ATTR);
+    document.documentElement.removeAttribute(ATTR + '-root');
+    pseudoEl = null;
+    report('fs-off');
+  }
+
+  function activeVideo() {
+    if (pseudoEl) return pseudoEl;
+    var fe = document.fullscreenElement;
+    if (fe) {
+      var fv = fe.tagName === 'VIDEO' ? fe : fe.querySelector('video');
+      if (fv) return fv;
+    }
+    var vids = document.querySelectorAll('video'), best = null, bestA = 0;
+    for (var i = 0; i < vids.length; i++) {
+      var r = vids[i].getBoundingClientRect();
+      var a = r.width * r.height * (vids[i].paused ? 1 : 2);
+      if (a > bestA) { best = vids[i]; bestA = a; }
+    }
+    return best;
+  }
+
+  if (isTop) {
+    try {
+      Object.defineProperty(W, BRIDGE + '_cmd', {
+        value: function (cmd) {
+          if (cmd === 'exitfs') {
+            var v0 = activeVideo();
+            if (v0) fsDone[videoKey(v0)] = true;
+            if (document.fullscreenElement) { document.exitFullscreen().catch(noop); return 'native'; }
+            if (pseudoEl) { exitPseudo(); return 'pseudo'; }
+            return 'none';
+          }
+          var v = activeVideo();
+          if (!v) return 'novideo';
+          if (cmd === 'playpause') { if (v.paused) v.play().catch(noop); else v.pause(); }
+          else if (cmd === 'play') v.play().catch(noop);
+          else if (cmd === 'pause') v.pause();
+          else if (cmd === 'fullscreen') { delete fsDone[videoKey(v)]; goFullscreen(v); }
+          else if (cmd.indexOf('seek:') === 0) {
+            var d = parseFloat(cmd.slice(5));
+            if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + d));
+            else v.currentTime = Math.max(0, v.currentTime + d);
+          }
+          return 'ok';
+        }
+      });
+    } catch (e) {}
+  }
+})();

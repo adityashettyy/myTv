@@ -1,0 +1,84 @@
+package com.mytv.tv
+
+import android.content.Context
+import com.mytv.tv.adblock.Domains
+import java.security.SecureRandom
+
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("mytv", Context.MODE_PRIVATE)
+
+    private fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
+    private fun putBool(key: String, v: Boolean) = sp.edit().putBoolean(key, v).apply()
+
+    var adblock: Boolean
+        get() = bool("adblock", true)
+        set(v) = putBool("adblock", v)
+
+    var autoFullscreen: Boolean
+        get() = bool("auto_fullscreen", true)
+        set(v) = putBool("auto_fullscreen", v)
+
+    var preferHd: Boolean
+        get() = bool("prefer_hd", true)
+        set(v) = putBool("prefer_hd", v)
+
+    var avoidAv1: Boolean
+        get() = bool("avoid_av1", true)
+        set(v) = putBool("avoid_av1", v)
+
+    var desktopMode: Boolean
+        get() = bool("desktop_mode", true)
+        set(v) = putBool("desktop_mode", v)
+
+    var homeUrl: String
+        get() = sp.getString("home", HOME_DEFAULT) ?: HOME_DEFAULT
+        set(v) = sp.edit().putString("home", v).apply()
+
+    var lastFilterUpdate: Long
+        get() = sp.getLong("filters_updated", 0)
+        set(v) = sp.edit().putLong("filters_updated", v).apply()
+
+    var totalBlocked: Long
+        get() = sp.getLong("total_blocked", 0)
+        set(v) = sp.edit().putLong("total_blocked", v).apply()
+
+    var extraLists: List<String>
+        get() = (sp.getString("extra_lists", "") ?: "").lines().map { it.trim() }.filter { it.startsWith("http") }
+        set(v) = sp.edit().putString("extra_lists", v.joinToString("\n")).apply()
+
+    @Volatile
+    private var paused: Set<String> = HashSet(sp.getStringSet("paused_sites", emptySet()) ?: emptySet())
+
+    fun isPaused(host: String): Boolean = host.isNotEmpty() && paused.contains(Domains.registrable(host))
+
+    /** Returns the new paused state. */
+    fun togglePaused(host: String): Boolean {
+        val site = Domains.registrable(host)
+        val next = HashSet(paused)
+        val nowPaused = if (next.contains(site)) {
+            next.remove(site)
+            false
+        } else {
+            next.add(site)
+            true
+        }
+        paused = next
+        sp.edit().putStringSet("paused_sites", next).apply()
+        return nowPaused
+    }
+
+    /** Random per-install name for the JS bridge, so pages can't fingerprint a fixed global. */
+    val bridgeName: String by lazy {
+        sp.getString("bridge", null) ?: run {
+            val alphabet = "abcdefghijklmnopqrstuvwxyz"
+            val rnd = SecureRandom()
+            val name = "_" + (1..10).map { alphabet[rnd.nextInt(alphabet.length)] }.joinToString("")
+            sp.edit().putString("bridge", name).apply()
+            name
+        }
+    }
+
+    companion object {
+        const val HOME_DEFAULT = "file:///android_asset/home.html"
+    }
+}

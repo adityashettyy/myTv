@@ -1,0 +1,77 @@
+package com.mytv.tv
+
+import android.webkit.JavascriptInterface
+import com.mytv.tv.adblock.Domains
+import com.mytv.tv.adblock.FilterManager
+import com.mytv.tv.adblock.PageFlag
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Synchronous bridge used by assets/js/bootstrap.js. Every method is read-only or harmless,
+ * because any frame on any page can call it.
+ */
+class JsBridge(
+    private val activity: MainActivity,
+    private val prefs: Prefs,
+    private val filters: FilterManager,
+) {
+
+    @JavascriptInterface
+    fun rules(url: String?): String {
+        val u = url ?: ""
+        val host = Domains.hostOf(u)
+        val o = JSONObject()
+        o.put("desktop", prefs.desktopMode)
+        o.put("major", activity.chromeMajor)
+        o.put("uaData", !activity.uaMetadataNative)
+        o.put("fs", prefs.autoFullscreen)
+        o.put("hd", prefs.preferHd)
+        o.put("noAv1", prefs.avoidAv1)
+
+        val yt = host == "youtube.com" || host.endsWith(".youtube.com")
+        val top = activity.pageHost
+        val blocking = prefs.adblock && host.isNotEmpty() && !prefs.isPaused(host) && !prefs.isPaused(top)
+        o.put("yt", yt)
+        o.put("ytAds", blocking && yt)
+
+        if (blocking) {
+            val engine = filters.engine
+            val flags = engine.pageFlags(u)
+            if (flags and PageFlag.ALLOW_ALL == 0) {
+                val c = engine.cosmetics(host, flags)
+                o.put("css", c.css)
+                // YouTube's ads are handled by specific rules; skip the costly generic scan there.
+                o.put("generic", c.genericAllowed && !yt)
+                val arr = JSONArray()
+                for (s in c.scriptlets) {
+                    val a = JSONArray()
+                    a.put(s.name)
+                    for (arg in s.args) a.put(arg)
+                    arr.put(a)
+                }
+                o.put("scriptlets", arr)
+            }
+        }
+        return o.toString()
+    }
+
+    @JavascriptInterface
+    fun generic(url: String?, keysJson: String?): String {
+        if (!prefs.adblock) return ""
+        val host = Domains.hostOf(url)
+        val keys = try {
+            val arr = JSONArray(keysJson ?: "[]")
+            List(arr.length()) { arr.optString(it) }
+        } catch (_: Exception) {
+            return ""
+        }
+        return filters.engine.genericCss(host, keys)
+    }
+
+    @JavascriptInterface
+    fun media(event: String?) {
+        val e = event ?: return
+        activity.runOnUiThread { activity.onMediaEvent(e) }
+    }
+}
