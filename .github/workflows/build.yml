@@ -62,7 +62,8 @@ jobs:
         env:
           MYTV_KEYSTORE_PASSWORD: ${{ secrets.MYTV_KEYSTORE_PASSWORD }}
           MYTV_KEY_ALIAS: ${{ secrets.MYTV_KEY_ALIAS }}
-        run: gradle --no-daemon testDebugUnitTest assembleRelease
+        # One retry: library downloads occasionally get rate-limited on shared runners.
+        run: gradle --no-daemon testDebugUnitTest assembleRelease || { sleep 60; gradle --no-daemon testDebugUnitTest assembleRelease; }
 
       - name: Name and check the APK
         run: |
