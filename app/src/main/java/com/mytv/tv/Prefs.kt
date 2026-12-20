@@ -67,6 +67,28 @@ class Prefs(context: Context) {
         return nowPaused
     }
 
+    /** How often each platform was opened, by platform id. */
+    fun usage(): Map<String, Int> {
+        val raw = sp.getString("usage", "") ?: ""
+        return raw.split(',').mapNotNull {
+            val kv = it.split(':')
+            val n = kv.getOrNull(1)?.toIntOrNull()
+            if (kv.size == 2 && n != null) kv[0] to n else null
+        }.toMap()
+    }
+
+    fun bumpUsage(id: String) {
+        val m = usage().toMutableMap()
+        m[id] = (m[id] ?: 0) + 1
+        sp.edit().putString("usage", m.entries.joinToString(",") { "${it.key}:${it.value}" }).apply()
+    }
+
+    fun lastUrl(id: String): String? = sp.getString("last_$id", null)
+
+    fun setLastUrl(id: String, url: String) {
+        if (lastUrl(id) != url) sp.edit().putString("last_$id", url).apply()
+    }
+
     /** Random per-install name for the JS bridge, so pages can't fingerprint a fixed global. */
     val bridgeName: String by lazy {
         sp.getString("bridge", null) ?: run {

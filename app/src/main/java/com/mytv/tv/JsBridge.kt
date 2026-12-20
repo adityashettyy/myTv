@@ -74,4 +74,12 @@ class JsBridge(
         val e = event ?: return
         activity.runOnUiThread { activity.onMediaEvent(e) }
     }
+
+    /** A web text field was tapped: open the app's own text box for it. */
+    @JavascriptInterface
+    fun edit(json: String?) {
+        val j = json ?: return
+        if (j.length > 20_000) return
+        activity.runOnUiThread { activity.onEditRequest(j) }
+    }
 }

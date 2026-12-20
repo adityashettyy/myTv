@@ -77,9 +77,16 @@ jobs:
           name: ${{ env.APK_NAME }}
           path: ${{ env.APK_NAME }}
 
+      # myTv.apk under a fixed name, so .../releases/latest/download/myTv.apk always gets the newest.
+      - name: Stable download name
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cp "$APK_NAME" myTv.apk
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.APK_NAME }}
+          files: |
+            ${{ env.APK_NAME }}
+            myTv.apk
           generate_release_notes: true

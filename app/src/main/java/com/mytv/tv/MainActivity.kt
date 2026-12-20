@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.InputDevice
@@ -35,6 +36,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -50,6 +52,7 @@ import com.mytv.tv.adblock.Domains
 import com.mytv.tv.adblock.PageFlag
 import com.mytv.tv.adblock.Redirects
 import com.mytv.tv.adblock.RequestTypes
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -63,9 +66,8 @@ class MainActivity : Activity(), CursorView.Host {
 
     private lateinit var root: FrameLayout
     private lateinit var content: LinearLayout
-    private lateinit var toolbar: LinearLayout
-    private lateinit var urlBar: EditText
-    private lateinit var shieldButton: TextView
+    private lateinit var appsButton: TextView
+    private lateinit var switcher: SwitcherOverlay
     private lateinit var webHolder: FrameLayout
     private lateinit var fullscreenHolder: FrameLayout
     private lateinit var cursor: CursorView
@@ -84,7 +86,9 @@ class MainActivity : Activity(), CursorView.Host {
     private var docStartScript = false
     private val blockedOnPage = AtomicInteger(0)
     private val blockedSession = AtomicLong(0)
-    private var shieldUpdatePending = false
+    private var currentPlatform: String? = null
+    private var textDialog: AlertDialog? = null
+    private var backLongFired = false
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var jsFullscreen = false
@@ -103,7 +107,7 @@ class MainActivity : Activity(), CursorView.Host {
         buildUi()
         installServiceWorkerHook()
         createWebView()
-        webView.loadUrl(intent?.dataString ?: prefs.homeUrl)
+        webView.loadUrl(intent?.dataString ?: homeToLoad())
         ui.postDelayed(keepAwakeCheck, 30_000)
     }
 
@@ -145,65 +149,33 @@ class MainActivity : Activity(), CursorView.Host {
         cornerRadius = dp(8).toFloat()
     }
 
-    private fun toolButton(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        textSize = 16f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        minWidth = dp(44)
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), rounded(0xFF2E7DAF.toInt()))
-            addState(intArrayOf(android.R.attr.state_focused), rounded(0xFF2E7DAF.toInt()))
-            addState(intArrayOf(), rounded(Color.TRANSPARENT))
-        }
-        isClickable = true
-        isFocusable = true
-        setOnClickListener { onClick() }
-    }
-
     private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // No toolbar: the page gets the whole screen. Navigation lives in the app switcher.
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xFF0F1A24.toInt())
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        toolbar.addView(toolButton("◀") { goBack() })
-        toolbar.addView(toolButton("⟳") { webView.reload() })
-        toolbar.addView(toolButton("⌂") { webView.loadUrl(prefs.homeUrl) })
-
-        urlBar = EditText(this).apply {
-            setSingleLine()
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            setHintTextColor(0xFF7F95A8.toInt())
-            hint = "Search or type a website"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            background = rounded(0xFF1C2B38.toInt())
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            setSelectAllOnFocus(true)
-            setOnEditorActionListener { _, _, _ ->
-                navigate(text.toString())
-                true
-            }
-        }
-        toolbar.addView(urlBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = dp(8)
-            rightMargin = dp(8)
-        })
-        shieldButton = toolButton("⊘ 0") { toggleSitePause() }
-        toolbar.addView(shieldButton)
-        toolbar.addView(toolButton("☰") { showSettings() })
-
-        content.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         webHolder = FrameLayout(this)
         content.addView(webHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+        // Small button for remotes without a Menu key (Google TV): point at it and press OK.
+        appsButton = TextView(this).apply {
+            text = "☰ Apps"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), rounded(0xFF2E7DAF.toInt()))
+                addState(intArrayOf(), rounded(0xB30F1A24.toInt()))
+            }
+            alpha = 0.85f
+            isFocusable = false
+            isClickable = true
+            setOnClickListener { openSwitcher() }
+        }
+        root.addView(appsButton, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END,
+        ).apply { setMargins(0, 0, dp(14), dp(14)) })
 
         fullscreenHolder = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -211,9 +183,242 @@ class MainActivity : Activity(), CursorView.Host {
         }
         root.addView(fullscreenHolder, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
+        switcher = SwitcherOverlay(this, object : SwitcherOverlay.Listener {
+            override fun onPlatform(p: Platforms.Platform) = openPlatform(p)
+            override fun onAction(action: SwitcherOverlay.Action) {
+                hideSwitcher()
+                when (action) {
+                    SwitcherOverlay.Action.HOME -> goHome()
+                    SwitcherOverlay.Action.RELOAD -> webView.reload()
+                    SwitcherOverlay.Action.WEBSITE -> showWebsiteDialog()
+                    SwitcherOverlay.Action.SHIELD -> toggleSitePause()
+                    SwitcherOverlay.Action.SETTINGS -> showSettings()
+                }
+            }
+        })
+        root.addView(switcher, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
         cursor = CursorView(this, this)
         root.addView(cursor, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setContentView(root)
+    }
+
+    private fun updateAppsButton() {
+        appsButton.visibility = if (inVideoMode() || switcher.isShowing) View.GONE else View.VISIBLE
+    }
+
+    // ================================================================== app switcher
+
+    private fun openSwitcher() {
+        if (switcher.isShowing) {
+            hideSwitcher()
+            return
+        }
+        textDialog?.dismiss()
+        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel())
+        cursor.visibility = View.INVISIBLE
+        updateAppsButton()
+    }
+
+    private fun hideSwitcher() {
+        if (!switcher.isShowing) return
+        switcher.hide()
+        cursor.visibility = View.VISIBLE
+        updateAppsButton()
+        webView.requestFocus()
+    }
+
+    /** Opens a platform where it was last left (not on a sign-in or payment page). */
+    private fun openPlatform(p: Platforms.Platform) {
+        hideSwitcher()
+        if (p.id == currentPlatform && Platforms.forUrl(webView.url)?.id == p.id) return
+        if (inVideoMode()) exitFullscreen()
+        val last = prefs.lastUrl(p.id)?.takeIf { Platforms.isResumable(it) }
+        webView.loadUrl(last ?: p.startUrl)
+    }
+
+    private fun goHome() {
+        if (inVideoMode()) exitFullscreen()
+        webView.loadUrl(homeToLoad())
+    }
+
+    /** The built-in home page, told the tile order (most used first) in its #fragment. */
+    private fun homeToLoad(): String {
+        val h = prefs.homeUrl
+        return if (h == Prefs.HOME_DEFAULT) h + "#" + Platforms.byUsage(prefs).joinToString(",") { it.id } else h
+    }
+
+    private fun isHome(url: String?) = url != null && url.substringBefore('#') == prefs.homeUrl.substringBefore('#')
+
+    private fun trackPlatform(url: String) {
+        if (isHome(url)) {
+            currentPlatform = null
+            return
+        }
+        val p = Platforms.forUrl(url) ?: return
+        if (p.id != currentPlatform) {
+            currentPlatform = p.id
+            prefs.bumpUsage(p.id)
+        }
+        if (Platforms.isResumable(url)) prefs.setLastUrl(p.id, url)
+    }
+
+    private fun shieldLabel(): String {
+        val host = pageHost
+        return when {
+            !prefs.adblock -> "⊘  Ad blocking is off"
+            host.isEmpty() -> "⊘  ${blockedOnPage.get()} blocked"
+            prefs.isPaused(host) -> "⊘  Resume blocking here"
+            else -> "⊘  ${blockedOnPage.get()} blocked · pause here"
+        }
+    }
+
+    private fun showWebsiteDialog() {
+        val input = EditText(this).apply {
+            setSingleLine()
+            textSize = 20f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            hint = "Search Google or type a website"
+            setText(displayUrl(webView.url))
+            setSelectAllOnFocus(true)
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Website or search")
+            .setView(box)
+            .setPositiveButton("Go") { _, _ -> navigate(input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .create()
+        input.setOnEditorActionListener { _, _, _ ->
+            navigate(input.text.toString())
+            dialog.dismiss()
+            true
+        }
+        showWithKeyboard(dialog, input)
+    }
+
+    private fun showWithKeyboard(dialog: AlertDialog, input: EditText) {
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.setOnShowListener {
+            input.requestFocus()
+            input.postDelayed({
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, 0)
+            }, 150)
+        }
+        dialog.show()
+    }
+
+    // ============================================================= web text fields
+
+    /**
+     * A web page's text field was tapped. TV keyboards often won't open for web fields, and the
+     * phone remote app types into nothing, so the text is typed into a native box instead
+     * (both keyboards work there) and written back into the page.
+     */
+    fun onEditRequest(json: String) {
+        if (isFinishing || textDialog != null || switcher.isShowing) return
+        val o = try { JSONObject(json) } catch (_: Exception) { return }
+        val id = o.optString("id")
+        val origin = o.optString("origin")
+        val kind = o.optString("kind")
+        val type = o.optString("type")
+        val mode = o.optString("mode")
+        val next = o.optBoolean("next")
+        val max = o.optInt("max")
+        val multi = kind == "textarea"
+        val password = type == "password"
+        val title = o.optString("label").ifBlank { if (password) "Password" else "Type here" }
+
+        val input = EditText(this).apply {
+            if (!multi) setSingleLine()
+            textSize = 20f
+            inputType = when {
+                multi -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                type == "email" || mode == "email" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                type == "tel" || mode == "tel" -> InputType.TYPE_CLASS_PHONE
+                type == "number" || mode == "numeric" -> InputType.TYPE_CLASS_NUMBER
+                mode == "decimal" -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                type == "url" || mode == "url" -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+            if (!multi) {
+                imeOptions = (if (next) EditorInfo.IME_ACTION_NEXT else EditorInfo.IME_ACTION_GO) or
+                    EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            } else {
+                minLines = 3
+            }
+            if (max > 0) setFilters(arrayOf<InputFilter>(InputFilter.LengthFilter(max)))
+            setText(o.optString("value"))
+            setSelection(text.length)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+        }
+        if (password) {
+            box.addView(CheckBox(this).apply {
+                text = "Show password"
+                setOnCheckedChangeListener { _, show ->
+                    input.inputType = InputType.TYPE_CLASS_TEXT or
+                        (if (show) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                    input.setSelection(input.text.length)
+                }
+            })
+        }
+
+        fun send(submit: Boolean, goNext: Boolean) = sendText(id, origin, input.text.toString(), submit, goNext)
+        val b = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+        when {
+            multi -> b.setPositiveButton("OK") { _, _ -> send(false, false) }
+            next -> b.setPositiveButton("Next") { _, _ -> send(false, true) }
+                .setNeutralButton("Fill only") { _, _ -> send(false, false) }
+            else -> b.setPositiveButton("Go") { _, _ -> send(true, false) }
+                .setNeutralButton("Fill only") { _, _ -> send(false, false) }
+        }
+        val dialog = b.create()
+        if (!multi) {
+            input.setOnEditorActionListener { _, actionId, ev ->
+                val enter = ev != null && ev.keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_NEXT ||
+                    actionId == EditorInfo.IME_ACTION_DONE || enter
+                ) {
+                    send(!next, next)
+                    dialog.dismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        dialog.setOnDismissListener {
+            textDialog = null
+            if (!switcher.isShowing) webView.requestFocus()
+        }
+        textDialog = dialog
+        showWithKeyboard(dialog, input)
+    }
+
+    private fun sendText(id: String, origin: String, text: String, submit: Boolean, next: Boolean) {
+        val payload = JSONObject()
+            .put("id", id).put("origin", origin).put("text", text).put("submit", submit).put("next", next)
+            .toString()
+        val fn = prefs.bridgeName + "_text"
+        webView.evaluateJavascript("(function(){var f=window['$fn'];if(f)f(${JSONObject.quote(payload)});})()", null)
+    }
+
+    /** Rich editors (contenteditable): fall back to the keyboard typing straight into the page. */
+    private fun showWebKeyboard() {
+        webView.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(webView, 0)
     }
 
     // ======================================================================= WebView
@@ -313,7 +518,7 @@ class MainActivity : Activity(), CursorView.Host {
         } catch (_: Exception) {
         }
         createWebView()
-        webView.loadUrl(url ?: prefs.homeUrl)
+        webView.loadUrl(url ?: homeToLoad())
     }
 
     /** Network-level ad blocking. Runs on a WebView background thread. */
@@ -337,21 +542,6 @@ class MainActivity : Activity(), CursorView.Host {
     private fun onBlocked() {
         blockedOnPage.incrementAndGet()
         blockedSession.incrementAndGet()
-        ui.post {
-            if (!shieldUpdatePending) {
-                shieldUpdatePending = true
-                ui.postDelayed({
-                    shieldUpdatePending = false
-                    updateShield()
-                }, 250)
-            }
-        }
-    }
-
-    private fun updateShield() {
-        val paused = !prefs.adblock || prefs.isPaused(pageHost)
-        shieldButton.text = if (paused) "⊘ off" else "⊘ ${blockedOnPage.get()}"
-        shieldButton.setTextColor(if (paused) 0xFFFF8A65.toInt() else Color.WHITE)
     }
 
     private fun persistBlockedCount() {
@@ -386,14 +576,13 @@ class MainActivity : Activity(), CursorView.Host {
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             pageHost = Uri.parse(url).host ?: ""
             blockedOnPage.set(0)
-            updateShield()
-            if (!urlBar.hasFocus()) urlBar.setText(displayUrl(url))
+            textDialog?.dismiss()
             if (!docStartScript) view.evaluateJavascript(bootstrapScript, null)
             if (jsFullscreen) onMediaEvent("fs-off")
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-            if (!urlBar.hasFocus()) urlBar.setText(displayUrl(url))
+            trackPlatform(url)
         }
 
         @TargetApi(26)
@@ -417,6 +606,7 @@ class MainActivity : Activity(), CursorView.Host {
             fullscreenHolder.visibility = View.VISIBLE
             content.visibility = View.INVISIBLE
             cursor.setVideoMode(true)
+            updateAppsButton()
         }
 
         override fun onHideCustomView() {
@@ -440,6 +630,8 @@ class MainActivity : Activity(), CursorView.Host {
         customView = null
         customViewCallback = null
         if (!jsFullscreen) cursor.setVideoMode(false)
+        updateAppsButton()
+        webView.requestFocus()
     }
 
     // ================================================================ media events
@@ -456,15 +648,30 @@ class MainActivity : Activity(), CursorView.Host {
             }
             "fs-on" -> {
                 jsFullscreen = true
-                toolbar.visibility = View.GONE
                 cursor.setVideoMode(true)
+                updateAppsButton()
             }
             "fs-off" -> {
                 jsFullscreen = false
-                toolbar.visibility = View.VISIBLE
                 if (customView == null) cursor.setVideoMode(false)
+                updateAppsButton()
             }
+            "want-fs" -> if (!inVideoMode()) fullscreenWithGesture()
+            "edit-ce" -> showWebKeyboard()
         }
+    }
+
+    /**
+     * Browsers allow fullscreen only right after a key press or click. When a video starts on
+     * its own, send the page a key press nobody uses (F9) first, then ask for fullscreen: the
+     * site then opens its own fullscreen player, just as if its fullscreen button was pressed.
+     */
+    private fun fullscreenWithGesture() {
+        if (!webView.hasFocus()) webView.requestFocus()
+        val t = SystemClock.uptimeMillis()
+        webView.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F9, 0))
+        webView.dispatchKeyEvent(KeyEvent(t, t + 30, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F9, 0))
+        ui.postDelayed({ jsCmd("fullscreen-go") }, 120)
     }
 
     private val keepAwakeCheck = object : Runnable {
@@ -502,9 +709,17 @@ class MainActivity : Activity(), CursorView.Host {
         val code = event.keyCode
         val down = event.action == KeyEvent.ACTION_DOWN
 
-        if (urlBar.hasFocus()) {
-            if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (!down) leaveUrlBar()
+        val isBack = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+        // Back was held to open the switcher: swallow the rest of that press.
+        if (backLongFired && isBack) {
+            if (!down) backLongFired = false
+            return true
+        }
+
+        // Switcher open: the D-pad moves between its buttons like any TV menu.
+        if (switcher.isShowing) {
+            if (isBack || code == KeyEvent.KEYCODE_MENU) {
+                if (!down) hideSwitcher()
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -532,11 +747,20 @@ class MainActivity : Activity(), CursorView.Host {
                 return true
             }
             KeyEvent.KEYCODE_MENU -> {
-                if (!down) showSettings()
+                if (!down) openSwitcher()
                 return true
             }
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                if (!down) handleBack()
+                // A short press goes back; holding Back opens the app switcher.
+                if (down) {
+                    if (event.repeatCount == 0) {
+                        ui.removeCallbacks(backHeld)
+                        ui.postDelayed(backHeld, BACK_HOLD_MS)
+                    }
+                } else {
+                    ui.removeCallbacks(backHeld)
+                    handleBack()
+                }
                 return true
             }
             KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -575,6 +799,11 @@ class MainActivity : Activity(), CursorView.Host {
         return super.dispatchKeyEvent(event)
     }
 
+    private val backHeld = Runnable {
+        backLongFired = true
+        openSwitcher()
+    }
+
     private fun handleBack() {
         if (inVideoMode()) {
             exitFullscreen()
@@ -584,8 +813,8 @@ class MainActivity : Activity(), CursorView.Host {
             webView.goBack()
             return
         }
-        if (webView.url != prefs.homeUrl) {
-            webView.loadUrl(prefs.homeUrl)
+        if (!isHome(webView.url)) {
+            webView.loadUrl(homeToLoad())
             return
         }
         val now = SystemClock.uptimeMillis()
@@ -596,10 +825,6 @@ class MainActivity : Activity(), CursorView.Host {
         }
     }
 
-    private fun goBack() {
-        if (webView.canGoBack()) webView.goBack()
-    }
-
     private fun navigate(input: String) {
         val t = input.trim()
         if (t.isEmpty()) return
@@ -608,16 +833,9 @@ class MainActivity : Activity(), CursorView.Host {
             !t.contains(' ') && t.indexOf('.') > 0 -> "https://$t"
             else -> "https://www.google.com/search?q=" + URLEncoder.encode(t, "UTF-8")
         }
-        leaveUrlBar()
-        webView.loadUrl(url)
-    }
-
-    private fun leaveUrlBar() {
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(urlBar.windowToken, 0)
-        urlBar.clearFocus()
+        if (inVideoMode()) exitFullscreen()
         webView.requestFocus()
-        urlBar.setText(displayUrl(webView.url))
+        webView.loadUrl(url)
     }
 
     // ==================================================================== cursor host
@@ -630,6 +848,10 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     override fun cursorClick(x: Float, y: Float) {
+        // The page only gets keyboard input (TV keyboard, phone remote app) while it has focus.
+        if (customView == null && !webView.hasFocus() && rectInRoot(webHolder).contains(x.toInt(), y.toInt())) {
+            webView.requestFocus()
+        }
         val t = SystemClock.uptimeMillis()
         val downEv = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0).apply {
             source = InputDevice.SOURCE_TOUCHSCREEN
@@ -700,7 +922,6 @@ class MainActivity : Activity(), CursorView.Host {
         }
         val paused = prefs.togglePaused(host)
         toast(if (paused) "Ad blocking paused on ${Domains.registrable(host)}" else "Ad blocking resumed on ${Domains.registrable(host)}")
-        updateShield()
         webView.reload()
     }
 
@@ -709,7 +930,6 @@ class MainActivity : Activity(), CursorView.Host {
         val items = ArrayList<Pair<String, () -> Unit>>()
         items += "Ad blocking: ${onOff(prefs.adblock)}" to {
             prefs.adblock = !prefs.adblock
-            updateShield()
             webView.reload()
         }
         if (host.isNotEmpty()) {
@@ -777,20 +997,31 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     private fun showAbout() {
+        jsCmd("fsstate") { res -> showAbout(res?.trim('"') ?: "unknown") }
+    }
+
+    private fun showAbout(fullscreenApi: String) {
         persistBlockedCount()
         val wvPkg = try { WebViewCompat.getCurrentWebViewPackage(this) } catch (_: Exception) { null }
         val text = buildString {
+            val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
+            append("myTv $version\n\n")
             append("Ads & trackers blocked: ${prefs.totalBlocked}\n\n")
             append("Filters: ${filters.status}\n\n")
             append("WebView: ${wvPkg?.packageName ?: "unknown"} ${wvPkg?.versionName ?: ""}\n")
             append("Chrome version reported: $chromeMajor\n")
             append("Early script injection: ${if (docStartScript) "supported" else "NOT supported (YouTube blocking weaker; update Android System WebView)"}\n")
             append("Client-hint spoofing: ${if (uaMetadataNative) "native" else "JavaScript fallback"}\n")
+            append("Fullscreen on this page: $fullscreenApi\n")
         }
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("About myTv")
             .setMessage(text)
             .setPositiveButton("OK", null)
             .show()
+    }
+
+    companion object {
+        private const val BACK_HOLD_MS = 650L
     }
 }

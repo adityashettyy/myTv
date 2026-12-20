@@ -1197,7 +1197,7 @@
     if (!isMainVideo(v)) return;
     lastBeat = Date.now();
     report('playing');
-    if (cfg.fs) goFullscreen(v);
+    if (cfg.fs) wantFullscreen(v);
   }, true);
   document.addEventListener('timeupdate', function (e) {
     var v = e.target;
@@ -1215,14 +1215,29 @@
 
   function videoKey(v) { return (v.currentSrc || v.src || '') + '|' + Math.round(v.duration || 0); }
 
-  function goFullscreen(v) {
+  // The browser only allows fullscreen right after a key press or click. When playback starts on
+  // its own, ask the app to send a harmless key press first ('want-fs'); it then calls
+  // fullscreen-go, so the site's own fullscreen player opens, exactly as after a click.
+  var pendingFs = null;
+  function wantFullscreen(v) {
     var key = videoKey(v);
     if (fsDone[key]) return;
     fsDone[key] = true;
     if (document.fullscreenElement || pseudoEl) return;
+    var ua = navigator.userActivation;
+    if (!isTop || (ua && ua.isActive)) { enterFullscreen(v); return; }
+    pendingFs = v;
+    report('want-fs');
+    setTimeout(function () {
+      if (pendingFs === v) { pendingFs = null; enterFullscreen(v); }
+    }, 1500);
+  }
+
+  function enterFullscreen(v) {
+    if (document.fullscreenElement || pseudoEl) return;
     var target = playerContainer(v);
     var p = null;
-    try { p = target.requestFullscreen ? target.requestFullscreen() : null; } catch (e) { p = null; }
+    try { p = target.requestFullscreen ? target.requestFullscreen({ navigationUI: 'hide' }) : null; } catch (e) { p = null; }
     if (p && p.catch) {
       p.catch(function () { if (isTop) pseudoFullscreen(v); });
     } else if (isTop) {
@@ -1245,23 +1260,59 @@
   }
 
   // Fullscreen without a user gesture is refused by the browser, so fall back to CSS fullscreen.
+  // Everything except the video is hidden, and the video's ancestors lose the transforms and
+  // filters that would otherwise trap a position:fixed element inside the page layout.
+  var pseudoWatch = 0;
   function pseudoFullscreen(v) {
     pseudoEl = v;
     v.setAttribute(ATTR, '');
+    var up = function (n) {
+      if (n.parentElement) return n.parentElement;
+      var rn = n.getRootNode && n.getRootNode();
+      return rn && rn.host ? rn.host : null;
+    };
+    for (var a = up(v); a; a = up(a)) a.setAttribute(ATTR + '-up', '');
     document.documentElement.setAttribute(ATTR + '-root', '');
+    var vroot = v.getRootNode && v.getRootNode();
+    if (vroot && vroot !== document && vroot.host && !vroot[ATTR]) {
+      // Player inside a shadow root: the page style can't reach it there.
+      vroot[ATTR] = 1;
+      var ss = document.createElement('style');
+      ss.textContent = '[' + ATTR + ']{position:fixed!important;left:0!important;top:0!important;width:100vw!important;' +
+        'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;' +
+        'z-index:2147483647!important;background:#000!important;object-fit:contain!important;visibility:visible!important}' +
+        '[' + ATTR + '-up]{transform:none!important;filter:none!important;contain:none!important;will-change:auto!important}';
+      try { vroot.appendChild(ss); } catch (e) {}
+    }
     if (!pseudoStyle) {
+      var R = 'html[' + ATTR + '-root]';
       pseudoStyle = addStyle(
-        '[' + ATTR + ']{position:fixed!important;left:0!important;top:0!important;width:100vw!important;' +
-        'height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;' +
-        'z-index:2147483647!important;background:#000!important;object-fit:contain!important;transform:none!important}' +
-        'html[' + ATTR + '-root],html[' + ATTR + '-root] body{overflow:hidden!important}'
+        '[' + ATTR + ']{position:fixed!important;left:0!important;top:0!important;right:auto!important;bottom:auto!important;' +
+        'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;' +
+        'min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;' +
+        'z-index:2147483647!important;background:#000!important;object-fit:contain!important;transform:none!important;' +
+        'visibility:visible!important;opacity:1!important;clip-path:none!important;filter:none!important}' +
+        '[' + ATTR + '-up]{transform:none!important;filter:none!important;backdrop-filter:none!important;' +
+        'perspective:none!important;contain:none!important;will-change:auto!important;clip-path:none!important;' +
+        '-webkit-mask:none!important;mask:none!important;opacity:1!important}' +
+        R + '{background:#000!important;overflow:hidden!important}' +
+        R + ' body{overflow:hidden!important;background:#000!important}' +
+        R + ' body *:not([' + ATTR + ']){visibility:hidden!important}'
       );
     }
+    clearInterval(pseudoWatch);
+    pseudoWatch = setInterval(function () {
+      // The site replaced its player: leave fullscreen instead of showing a black screen.
+      if (pseudoEl && !pseudoEl.isConnected) exitPseudo();
+    }, 2000);
     report('fs-on');
   }
   function exitPseudo() {
     if (!pseudoEl) return;
+    clearInterval(pseudoWatch);
     pseudoEl.removeAttribute(ATTR);
+    var ups = document.querySelectorAll('[' + ATTR + '-up]');
+    for (var i = 0; i < ups.length; i++) ups[i].removeAttribute(ATTR + '-up');
     document.documentElement.removeAttribute(ATTR + '-root');
     pseudoEl = null;
     report('fs-off');
@@ -1294,18 +1345,186 @@
             if (pseudoEl) { exitPseudo(); return 'pseudo'; }
             return 'none';
           }
+          if (cmd === 'fullscreen-go') {
+            var pv = pendingFs || activeVideo();
+            pendingFs = null;
+            if (pv) enterFullscreen(pv);
+            return pv ? 'ok' : 'novideo';
+          }
+          if (cmd === 'fsstate') return document.fullscreenEnabled ? 'enabled' : 'disabled';
           var v = activeVideo();
           if (!v) return 'novideo';
           if (cmd === 'playpause') { if (v.paused) v.play().catch(noop); else v.pause(); }
           else if (cmd === 'play') v.play().catch(noop);
           else if (cmd === 'pause') v.pause();
-          else if (cmd === 'fullscreen') { delete fsDone[videoKey(v)]; goFullscreen(v); }
+          else if (cmd === 'fullscreen') { fsDone[videoKey(v)] = true; enterFullscreen(v); }
           else if (cmd.indexOf('seek:') === 0) {
             var d = parseFloat(cmd.slice(5));
             if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + d));
             else v.currentTime = Math.max(0, v.currentTime + d);
           }
           return 'ok';
+        }
+      });
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------- 6. typing into web text fields
+  // On a TV the keyboard often won't open for a web page's text field, and the phone remote
+  // app's keyboard types into nothing. So a tap on a text field opens the app's own text box,
+  // which both keyboards work with, and the text is then written back into the field.
+  var FRAME_ID = Math.random().toString(36).slice(2, 10);
+  var TEXT_TYPES = { text: 1, search: 1, email: 1, password: 1, tel: 1, url: 1, number: 1 };
+  var MSG = BRIDGE + '_txt';
+  var lastTap = 0, lastAsk = 0, editSeq = 0, editEls = {};
+
+  function deepTarget(e) {
+    var p = e.composedPath && e.composedPath();
+    return (p && p[0]) || e.target;
+  }
+  function deepActive() {
+    var a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+  function textKind(el) {
+    if (!el || el.nodeType !== 1 || el.disabled || el.readOnly) return null;
+    if (el.tagName === 'INPUT') return Object.prototype.hasOwnProperty.call(TEXT_TYPES, el.type) ? 'input' : null;
+    if (el.tagName === 'TEXTAREA') return 'textarea';
+    if (el.isContentEditable) return 'ce';
+    return null;
+  }
+  function fieldLabel(el) {
+    var t = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+    try { if (!t && el.labels && el.labels[0]) t = el.labels[0].textContent; } catch (e) {}
+    if (!t) {
+      var by = el.getAttribute('aria-labelledby');
+      var lb = by && document.getElementById(by.split(' ')[0]);
+      if (lb) t = lb.textContent;
+    }
+    if (!t) t = el.name || '';
+    return String(t).replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+  function nextField(el) {
+    if (!el.form) return null;
+    var list = el.form.querySelectorAll('input,textarea'), seen = false;
+    for (var i = 0; i < list.length; i++) {
+      var f = list[i];
+      if (f === el) { seen = true; continue; }
+      if (seen && textKind(f) && !f.value && f.getClientRects().length) return f;
+    }
+    return null;
+  }
+  function askText(el, force) {
+    var kind = textKind(el);
+    if (!kind) return;
+    var now = Date.now();
+    if (!force && now - lastAsk < 700) return;
+    lastAsk = now;
+    if (kind === 'ce') { report('edit-ce'); return; }
+    var id = FRAME_ID + '.' + (++editSeq);
+    editEls = {};
+    editEls[id] = el;
+    try {
+      bridge.edit(JSONstringify({
+        id: id, origin: location.origin, kind: kind, type: el.type || '',
+        mode: (el.getAttribute('inputmode') || '').toLowerCase(),
+        value: String(el.value || ''), label: fieldLabel(el),
+        max: el.maxLength > 0 ? el.maxLength : 0, next: !!nextField(el)
+      }));
+    } catch (e) {}
+  }
+
+  function tapped(e) { if (e.isTrusted) lastTap = Date.now(); }
+  document.addEventListener('pointerdown', tapped, true);
+  document.addEventListener('touchstart', tapped, { capture: true, passive: true });
+  document.addEventListener('focusin', function (e) {
+    // Only after a tap: fields a page focuses by itself on load don't pop up the text box.
+    if (Date.now() - lastTap < 1500) askText(deepTarget(e));
+  }, true);
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return;
+    var el = deepTarget(e);
+    if (textKind(el) && el === deepActive()) askText(el);
+  }, true);
+
+  function enterEvent(type) {
+    var ev = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true });
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: function () { return 13; } });
+      Object.defineProperty(ev, 'which', { get: function () { return 13; } });
+      Object.defineProperty(ev, 'charCode', { get: function () { return type === 'keypress' ? 13 : 0; } });
+    } catch (e) {}
+    return ev;
+  }
+  function pressEnter(el) {
+    var handled = !el.dispatchEvent(enterEvent('keydown'));
+    handled = !el.dispatchEvent(enterEvent('keypress')) || handled;
+    el.dispatchEvent(enterEvent('keyup'));
+    if (!handled && el.form && el.tagName !== 'TEXTAREA') {
+      try { if (el.form.requestSubmit) el.form.requestSubmit(); else el.form.submit(); } catch (e) {}
+    }
+  }
+
+  function applyText(d) {
+    var el = d && editEls[d.id];
+    if (!el) return false;
+    editEls = {};
+    var text = String(d.text == null ? '' : d.text);
+    try { el.focus({ preventScroll: true }); } catch (e) {}
+    try { if (el.select) el.select(); } catch (e) {}
+    // execCommand types like a real keyboard, so React/Angular forms see the change.
+    try {
+      if (text) document.execCommand('insertText', false, text);
+      else document.execCommand('delete', false);
+    } catch (e) {}
+    if (el.value !== text) {
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      try { Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text); } catch (e) { el.value = text; }
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (d.next) {
+      var n = nextField(el);
+      if (n) {
+        try { n.focus(); } catch (e) {}
+        setTimeout(function () { askText(n, true); }, 250);
+        return true;
+      }
+    }
+    if (d.submit) pressEnter(el);
+    return true;
+  }
+
+  W.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || typeof d !== 'object' || d[MSG] !== 1) return;
+    try { if (e.source !== W.top) return; } catch (x) { return; }
+    applyText(d);
+  });
+
+  if (isTop) {
+    try {
+      Object.defineProperty(W, BRIDGE + '_text', {
+        value: function (json) {
+          var d;
+          try { d = JSONparse(json); } catch (e) { return; }
+          if (applyText(d)) return;
+          // The field is in a frame: post only to frames of the field's own origin.
+          if (!d.origin || d.origin === 'null') return;
+          d[MSG] = 1;
+          (function walk(win, depth) {
+            if (depth > 6) return;
+            var n = 0;
+            try { n = win.length; } catch (e) {}
+            for (var i = 0; i < n; i++) {
+              var f = null;
+              try { f = win[i]; } catch (e) {}
+              if (!f) continue;
+              try { f.postMessage(d, d.origin); } catch (e) {}
+              walk(f, depth + 1);
+            }
+          })(W, 0);
         }
       });
     } catch (e) {}

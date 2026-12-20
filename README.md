@@ -22,12 +22,18 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
 - **Fullscreen by default** when a main video starts. Back exits fullscreen.
 - **Desktop Chrome mode**: OTT sites serve the same player you get on a laptop.
 - **TV controls**: the D-pad moves a mouse pointer, OK clicks, pushing against a screen edge scrolls.
-  During fullscreen video, OK pauses and ◀ ▶ seek 10 s. ☰ Menu opens settings.
+  During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
+- **App switcher**: ☰ Menu, holding Back, or the small "☰ Apps" button opens a switcher with the streaming
+  sites (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
+  pause and settings are there too.
+- **Typing**: picking a text field on a web page opens a text box that the TV keyboard and the phone remote
+  app both type into; the text then goes into the page. "Go" also presses Enter, "Next" moves to the next field.
 
 ## Install (sideload)
 **Fire TV:** Settings → My Fire TV → Developer options → turn on ADB debugging and "Apps from unknown sources".
 Then use the *Downloader* app with the APK link from this repo's
-[latest release](../../releases/latest), or use ADB:
+[latest release](../../releases/latest) (`https://github.com/adityashettyy/myTv/releases/latest/download/myTv.apk`
+always points at the newest build), or use ADB:
 
 ```
 adb connect <tv-ip>:5555
