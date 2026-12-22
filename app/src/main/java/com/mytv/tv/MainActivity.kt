@@ -1356,6 +1356,12 @@ class MainActivity : Activity(), CursorView.Host {
             items += (if (prefs.isPaused(host)) "Resume blocking on $site" else "Pause blocking on $site") to { toggleSitePause() }
         }
         items += "DRM check (on this site)" to { showDrmCheck() }
+        items += "Playback log (Prime, JioHotstar, SonyLIV)" to { showPlaybackLog() }
+        items += "JioHotstar copy protection: ${if (prefs.hotstarDrm == "laptop") "laptop-like" else "basic (TV's real level)"}" to {
+            prefs.hotstarDrm = if (prefs.hotstarDrm == "laptop") "basic" else "laptop"
+            toast(if (prefs.hotstarDrm == "laptop") "JioHotstar: reports a laptop's level" else "JioHotstar: reports the TV's real level")
+            if (Platforms.forUrl(webView.url)?.id == "hs") webView.reload()
+        }
         items += "Auto fullscreen video: ${onOff(prefs.autoFullscreen)}" to {
             prefs.autoFullscreen = !prefs.autoFullscreen
             webView.reload()
@@ -1517,6 +1523,27 @@ class MainActivity : Activity(), CursorView.Host {
             }
         }
         ui.postDelayed({ poll() }, 400)
+    }
+
+    /**
+     * What the page script noted about copy protection on Prime, JioHotstar and SonyLIV, oldest
+     * first. Made to be photographed after a show fails to start.
+     */
+    private fun showPlaybackLog() {
+        val mode = if (prefs.hotstarDrm == "laptop") "laptop-like" else "basic"
+        val body = PlaybackLog.text().ifEmpty {
+            "Nothing yet. Open Prime Video, JioHotstar or SonyLIV, start a show, then come back here."
+        }
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Playback log · myTv $version · JioHotstar: $mode")
+            .setMessage(body)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Clear") { _, _ ->
+                PlaybackLog.clear()
+                toast("Playback log cleared")
+            }
+            .show()
     }
 
     companion object {

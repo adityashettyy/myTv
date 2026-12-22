@@ -2,6 +2,12 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.5
+- JioHotstar: tells Hotstar the copy-protection level this TV's browser engine really has, instead of the hardware level 0.2.3 claimed by mistake (which likely made shows spin after the ad). To compare, Settings → "JioHotstar copy protection" switches to the level a laptop's browser reports.
+- Prime Video, JioHotstar, SonyLIV: myTv no longer claims hardware-level copy protection; it only steps the laptop level down to the basic one.
+- New Settings → Playback log: what happened with copy protection when a show was started (levels asked, licence request and answer, video errors). If a show still won't start, take a photo of it.
+- Picture may be below 1080p on these sites.
+
 ## 0.2.4
 - JioHotstar: the remote's highlight now works like a TV app. It reaches every poster (it skipped the movie posters before) and no longer stops on row titles, hidden arrows, empty boxes or player controls you can't see.
 - JioHotstar: the side menu and preview cards no longer pop open over the page as the highlight moves. ◀ from a row's first tile goes to the side menu (its name shows beside the highlight), ▶ goes back to the same tile.

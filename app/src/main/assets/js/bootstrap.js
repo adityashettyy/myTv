@@ -163,31 +163,53 @@
   // ------------------------------------------------------------ DRM level retry
   // Only on Prime Video, JioHotstar and SonyLIV (the app decides: cfg.drmFix); never on YouTube.
   // Android's WebView gives web pages Widevine only at its basic level (SW_SECURE_CRYPTO), even on
-  // TVs with hardware (L1) Widevine. Sites that think they're on desktop Chrome ask for a higher
-  // level, get "not supported" and wait forever. When a Widevine request fails, ask again for the
-  // same thing at the basic level; if that fails too, also accept a temporary session. The site
-  // still gets a normal answer and its licence server decides what to send.
+  // TVs with hardware (L1) Widevine. A laptop's browser has the software level above it
+  // (SW_SECURE_DECODE), which is what these sites ask for. When a request for that level fails,
+  // ask again at the basic level, so the page gets a working answer. Requests for hardware levels
+  // (HW_*) are left to fail: saying yes there made sites pick streams this TV can't decrypt.
   if (cfg.drmFix) {
     var WV = /widevine/i;
     var copy = function (o) { var r = {}; for (var k in o) r[k] = o[k]; return r; };
+    var isHw = function (c) { return /^HW_/i.test(String((c && c.robustness) || '')); };
+    // The software-level wishes, moved down to the basic level; null if they were all hardware.
     var basic = function (caps) {
-      return Array.isArray(caps) ? caps.map(function (c) {
-        var d = copy(c); if (d.robustness) d.robustness = 'SW_SECURE_CRYPTO'; return d;
-      }) : caps;
+      if (!Array.isArray(caps) || !caps.length) return caps;
+      var out = [];
+      for (var i = 0; i < caps.length; i++) {
+        if (isHw(caps[i])) continue;
+        var d = copy(caps[i]);
+        if (d.robustness) d.robustness = 'SW_SECURE_CRYPTO';
+        out.push(d);
+      }
+      return out.length ? out : null;
     };
     var relaxed = function (configs, loose) {
-      return configs.map(function (c) {
-        var d = copy(c);
+      var out = [];
+      for (var i = 0; i < configs.length; i++) {
+        var c = configs[i], d = copy(c);
         d.videoCapabilities = basic(c.videoCapabilities);
         d.audioCapabilities = basic(c.audioCapabilities);
+        if (d.videoCapabilities === null || d.audioCapabilities === null) continue;
         if (loose) {
           if (d.persistentState === 'required') d.persistentState = 'optional';
           if (d.distinctiveIdentifier === 'required') d.distinctiveIdentifier = 'optional';
           if (d.sessionTypes) d.sessionTypes = ['temporary'];
         }
-        return d;
-      });
+        out.push(d);
+      }
+      return out;
     };
+    var levels = function (configs) {
+      var l = [];
+      (configs || []).forEach(function (c) {
+        (c.videoCapabilities || []).concat(c.audioCapabilities || []).forEach(function (x) {
+          var r = x.robustness || 'any';
+          if (l.indexOf(r) < 0) l.push(r);
+        });
+      });
+      return l.join('/') || 'any';
+    };
+    var ksName = function (ks) { return WV.test(ks) ? 'Widevine' : /playready/i.test(ks) ? 'PlayReady' : /clearkey/i.test(ks) ? 'ClearKey' : String(ks).slice(0, 30); };
     var saidOnce = false;
     var said = function () { if (!saidOnce) { saidOnce = true; report('drm-basic'); } };
     try {
@@ -196,12 +218,19 @@
       if (origAccess) {
         NP2.requestMediaKeySystemAccess = function requestMediaKeySystemAccess(ks, configs) {
           var nav = this;
+          var what = 'ask ' + ksName(ks) + ' ' + levels(configs);
           var p = origAccess.call(nav, ks, configs);
-          if (!WV.test(String(ks)) || !Array.isArray(configs)) return p;
-          return p.catch(function (err) {
-            return origAccess.call(nav, ks, relaxed(configs, false))
+          if (!WV.test(String(ks)) || !Array.isArray(configs)) {
+            return p.then(function (a) { plog(what + ': yes'); return a; },
+              function (err) { plog(what + ': no (' + (err && err.name) + ')'); throw err; });
+          }
+          return p.then(function (a) { plog(what + ': yes'); return a; }, function (err) {
+            var r1 = relaxed(configs, false);
+            if (!r1.length) { plog(what + ': no (' + (err && err.name) + '), hardware level: not retried'); throw err; }
+            return origAccess.call(nav, ks, r1)
               .catch(function () { return origAccess.call(nav, ks, relaxed(configs, true)); })
-              .then(function (a) { said(); return a; }, function () { throw err; });
+              .then(function (a) { plog(what + ': no, basic level: yes'); said(); return a; },
+                function () { plog(what + ': no, basic level: no'); throw err; });
           });
         };
       }
@@ -214,17 +243,226 @@
         mc2.decodingInfo = function (c) {
           var p = origInfo(c);
           var ksc = c && c.keySystemConfiguration;
-          if (!ksc || !WV.test(String(ksc.keySystem))) return p;
+          if (!ksc) return p;
+          var what = 'info ' + ksName(ksc.keySystem) + ' ' + ((ksc.video && ksc.video.robustness) || 'any');
+          if (!WV.test(String(ksc.keySystem))) return p.then(function (r) { plog(what + ': ' + (r && r.supported ? 'yes' : 'no')); return r; });
           return p.then(function (r) {
-            if (r && r.supported) return r;
+            if (r && r.supported) { plog(what + ': yes'); return r; }
+            if (isHw(ksc.video) || isHw(ksc.audio)) { plog(what + ': no, hardware level: not retried'); return r; }
             var c2 = copy(c), k2 = copy(ksc);
             if (k2.video) { k2.video = copy(k2.video); if (k2.video.robustness) k2.video.robustness = 'SW_SECURE_CRYPTO'; }
             if (k2.audio) { k2.audio = copy(k2.audio); if (k2.audio.robustness) k2.audio.robustness = 'SW_SECURE_CRYPTO'; }
             c2.keySystemConfiguration = k2;
-            return origInfo(c2).then(function (r2) { if (r2 && r2.supported) { said(); return r2; } return r; }, function () { return r; });
+            return origInfo(c2).then(function (r2) {
+              plog(what + ': no, basic level: ' + (r2 && r2.supported ? 'yes' : 'no'));
+              if (r2 && r2.supported) { said(); return r2; }
+              return r;
+            }, function () { return r; });
           });
         };
       }
+    } catch (e) {}
+    drmLog();
+    if (cfg.hsDrm) hsDrmLevel(cfg.hsDrm === 'laptop' ? ['SW_SECURE_DECODE'] : ['SW_SECURE_CRYPTO']);
+  }
+
+  // ------------------------------------------------------------- playback log
+  // Prime, JioHotstar, SonyLIV: each copy-protection step and its result goes to the app, which
+  // shows the lines in Settings → Playback log. Nothing is changed here, only noted.
+  function plog(s) { try { if (bridge.plog) bridge.plog((isTop ? '' : '[frame] ') + String(s).slice(0, 240)); } catch (e) {} }
+
+  function drmLog() {
+    var short = function (u) {
+      try { var x = new URL(u, location.href); return x.host + x.pathname.slice(0, 50); } catch (e) { return String(u).slice(0, 60); }
+    };
+    var errText = function (e) { return ((e && e.name) || 'error') + (e && e.message ? ': ' + String(e.message).slice(0, 80) : ''); };
+    var wrap = function (proto, name, label, describe) {
+      var orig = proto && proto[name];
+      if (typeof orig !== 'function') return;
+      proto[name] = function () {
+        var r;
+        try { r = orig.apply(this, arguments); } catch (e) { plog(label + ': failed (' + errText(e) + ')'); throw e; }
+        if (r && typeof r.then === 'function') {
+          var args = arguments;
+          r.then(function (v) { plog(label + ': ok' + (describe ? describe(v, args) : '')); },
+            function (e) { plog(label + ': failed (' + errText(e) + ')'); });
+        }
+        return r;
+      };
+    };
+    plog('page ' + location.host + location.pathname.slice(0, 60));
+    try {
+      wrap(W.MediaKeySystemAccess && MediaKeySystemAccess.prototype, 'createMediaKeys', 'create keys');
+      wrap(W.HTMLMediaElement && HTMLMediaElement.prototype, 'setMediaKeys', 'attach keys to video');
+      wrap(W.MediaKeys && MediaKeys.prototype, 'setServerCertificate', 'server certificate');
+      wrap(W.MediaKeys && MediaKeys.prototype, 'getStatusForPolicy', 'HDCP check', function (v, a) {
+        return ' ' + ((a[0] && a[0].minHdcpVersion) || '') + ' -> ' + v;
+      });
+      wrap(W.MediaKeySession && MediaKeySession.prototype, 'generateRequest', 'licence request built', function (v, a) { return ' (' + a[0] + ')'; });
+      wrap(W.MediaKeySession && MediaKeySession.prototype, 'update', 'licence applied');
+      var origCreate = W.MediaKeys && MediaKeys.prototype.createSession;
+      if (origCreate) {
+        MediaKeys.prototype.createSession = function () {
+          var s = origCreate.apply(this, arguments);
+          plog('session ' + (arguments[0] || 'temporary'));
+          try {
+            s.addEventListener('message', function (e) { plog('licence message: ' + e.messageType + ', ' + (e.message ? e.message.byteLength : 0) + ' bytes'); });
+            s.addEventListener('keystatuseschange', function () {
+              var n = {};
+              try { s.keyStatuses.forEach(function (st) { n[st] = (n[st] || 0) + 1; }); } catch (e) {}
+              var t = Object.keys(n).map(function (k) { return k + (n[k] > 1 ? ' x' + n[k] : ''); }).join(', ');
+              plog('key status: ' + (t || 'none'));
+            });
+          } catch (e) {}
+          return s;
+        };
+      }
+    } catch (e) {}
+
+    // The video element: protected stream found, errors, start.
+    var seen = {};
+    var once = function (k, s) { if (!seen[k]) { seen[k] = 1; plog(s); } };
+    document.addEventListener('encrypted', function (e) { once('enc' + e.initDataType, 'video is protected (' + e.initDataType + ')'); }, true);
+    document.addEventListener('error', function (e) {
+      var v = e.target;
+      if (!(v instanceof HTMLMediaElement) || !v.error) return;
+      plog('video error ' + v.error.code + (v.error.message ? ': ' + String(v.error.message).slice(0, 120) : ''));
+    }, true);
+    document.addEventListener('loadedmetadata', function (e) {
+      var v = e.target;
+      if (v instanceof HTMLVideoElement) plog('video ' + v.videoWidth + 'x' + v.videoHeight + ', ' + (isFinite(v.duration) ? Math.round(v.duration) + ' s' : 'live'));
+    }, true);
+    document.addEventListener('playing', function (e) {
+      var v = e.target;
+      if (v instanceof HTMLVideoElement) once('play' + (v.currentSrc || '').slice(0, 80), 'playing ' + v.videoWidth + 'x' + v.videoHeight);
+    }, true);
+    document.addEventListener('waiting', function (e) {
+      if (e.target instanceof HTMLVideoElement) once('wait' + (e.target.currentSrc || '').slice(0, 80), 'video waiting for data');
+    }, true);
+
+    // Requests: licences (binary POSTs), the play request, and failed stream requests.
+    var INTEREST = /licen|widevine|drm|playback|\/play\/|\.mpd|\.m3u8|manifest/i;
+    var isBin = function (b) { return !!b && (b instanceof ArrayBuffer || ArrayBuffer.isView(b)); };
+    var note = function (method, url, body, status) {
+      var u = String(url || '');
+      var dp = /[?&]drm_parameters=([^&]*)/.exec(u);
+      var lic = method === 'POST' && isBin(body);
+      if (!(lic || dp || INTEREST.test(u) && (status === 0 || status >= 400))) return;
+      var line = (lic ? 'licence ' : '') + method + ' ' + short(u) + ' -> ' + (status === 0 ? 'network error' : status);
+      if (dp) {
+        try { line += ', level asked ' + JSONstringify(JSONparse(decodeURIComponent(dp[1])).widevine_security_level); } catch (e) {}
+      }
+      plog(line);
+    };
+    try {
+      var of = W.fetch;
+      if (of) {
+        W.fetch = function (input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+          var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          var body = init && init.body;
+          var p = of.apply(this, arguments);
+          try { p.then(function (r) { note(method, url, body, r.status); }, function () { note(method, url, body, 0); }); } catch (e) {}
+          return p;
+        };
+      }
+      var XP = XMLHttpRequest.prototype, oOpen = XP.open, oSend = XP.send;
+      XP.open = function (m, u) { this.__mtv = [String(m).toUpperCase(), u]; return oOpen.apply(this, arguments); };
+      XP.send = function (b) {
+        var x = this, mu = x.__mtv;
+        if (mu) try { x.addEventListener('loadend', function () { note(mu[0], mu[1], b, x.status); }); } catch (e) {}
+        return oSend.apply(this, arguments);
+      };
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------- JioHotstar: the level it asks for
+  // Hotstar's player tests three Widevine levels (two hardware ones and SW_SECURE_DECODE) and
+  // sends the ones that work with every play request (drm_parameters), so its servers pick the
+  // stream and licence by them. The TV's browser engine has only SW_SECURE_CRYPTO, which Hotstar
+  // never tests. Setting "basic" (default) reports that real level; "laptop" reports what a
+  // laptop's browser reports. Both in the player's result and in the copy it keeps in storage.
+  function hsDrmLevel(level) {
+    var fix = function (o, depth) {
+      if (!o || typeof o !== 'object' || depth > 6) return false;
+      var changed = false;
+      for (var k in o) {
+        if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+        if (k === 'widevine_security_level' && Array.isArray(o[k])) {
+          if (JSONstringify(o[k]) !== JSONstringify(level)) { o[k] = level.slice(); changed = true; }
+        } else if (o[k] && typeof o[k] === 'object') {
+          changed = fix(o[k], depth + 1) || changed;
+        }
+      }
+      return changed;
+    };
+    // A stored value: JSON, possibly JSON inside a JSON string.
+    var fixText = function (t, depth) {
+      if (typeof t !== 'string' || t.indexOf('widevine_security_level') < 0 || depth > 2) return null;
+      var v;
+      try { v = JSONparse(t); } catch (e) { return null; }
+      if (typeof v === 'string') { var inner = fixText(v, depth + 1); return inner === null ? null : JSONstringify(inner); }
+      return fix(v, 0) ? JSONstringify(v) : null;
+    };
+    try {
+      var ls = W.localStorage;
+      for (var i = 0; i < ls.length; i++) {
+        var key = ls.key(i), val = ls.getItem(key), nv = fixText(val, 0);
+        if (nv !== null) { ls.setItem(key, nv); plog('stored level replaced (' + String(key).slice(0, 30) + ')'); }
+      }
+    } catch (e) {}
+    var inst;
+    try {
+      Object.defineProperty(W, 'capabilitiesInstance', {
+        configurable: true,
+        get: function () { return inst; },
+        set: function (v) {
+          inst = v;
+          var get = v && v.getClientCapabilities;
+          if (typeof get !== 'function' || get.__mtv) return;
+          var wrapped = function () {
+            return Promise.resolve(get.apply(this, arguments)).then(function (r) {
+              var before = r && r.drmParameters ? JSONstringify(r.drmParameters.widevine_security_level) : '?';
+              fix(r, 0);
+              plog('Hotstar level ' + before + ' -> ' + JSONstringify(level));
+              return r;
+            });
+          };
+          wrapped.__mtv = 1;
+          try { v.getClientCapabilities = wrapped; } catch (e) {}
+        }
+      });
+    } catch (e) {}
+    // The same correction on the play request itself, if a level arrives there another way.
+    var fixUrl = function (u) {
+      if (typeof u !== 'string' || u.indexOf('drm_parameters=') < 0) return u;
+      return u.replace(/([?&]drm_parameters=)([^&#]*)/, function (m, p, v) {
+        try {
+          var o = JSONparse(decodeURIComponent(v));
+          return fix(o, 0) ? p + encodeURIComponent(JSONstringify(o)) : m;
+        } catch (e) { return m; }
+      });
+    };
+    try {
+      var f0 = W.fetch;
+      if (f0) {
+        W.fetch = function (input, init) {
+          if (typeof input === 'string') input = fixUrl(input);
+          else if (input && input.url && input.url.indexOf('drm_parameters=') >= 0 && W.Request) {
+            try { input = new Request(fixUrl(input.url), input); } catch (e) {}
+          }
+          var a = [input];
+          for (var j = 1; j < arguments.length; j++) a.push(arguments[j]);
+          return f0.apply(this, a);
+        };
+      }
+      var XP2 = XMLHttpRequest.prototype, o2 = XP2.open;
+      XP2.open = function (m, u) {
+        var a = [];
+        for (var j = 0; j < arguments.length; j++) a.push(arguments[j]);
+        a[1] = fixUrl(typeof u === 'string' ? u : String(u));
+        return o2.apply(this, a);
+      };
     } catch (e) {}
   }
 

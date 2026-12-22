@@ -40,6 +40,14 @@ class Prefs(context: Context) {
         get() = bool("highlight_nav", true)
         set(v) = putBool("highlight_nav", v)
 
+    /**
+     * JioHotstar: the Widevine level its player tells its servers. "basic" = the TV's real level
+     * for web pages (SW_SECURE_CRYPTO); "laptop" = what a laptop's browser reports (SW_SECURE_DECODE).
+     */
+    var hotstarDrm: String
+        get() = if (sp.getString("hotstar_drm", "basic") == "laptop") "laptop" else "basic"
+        set(v) = sp.edit().putString("hotstar_drm", v).apply()
+
     /** Page size in percent, like a laptop browser's zoom (bigger = fewer, larger tiles on screen). */
     var pageZoom: Int
         get() = sp.getInt("page_zoom", 150)

@@ -43,6 +43,10 @@ class JsBridge(
         val top = activity.pageHost
         // Widevine level retry (page script): Prime Video, JioHotstar and SonyLIV only, never YouTube.
         o.put("drmFix", !yt && (isDrmSite(Platforms.forUrl(u)) || isDrmSite(Platforms.forUrl("https://$top/"))))
+        // JioHotstar: the Widevine level its player reports ("basic" = the TV's real level).
+        if (!yt && (Platforms.forUrl(u)?.id == "hs" || Platforms.forUrl("https://$top/")?.id == "hs")) {
+            o.put("hsDrm", prefs.hotstarDrm)
+        }
         val blocking = prefs.adblock && host.isNotEmpty() && !prefs.isPaused(host) && !prefs.isPaused(top)
         o.put("yt", yt)
         o.put("ytAds", blocking && yt)
@@ -87,6 +91,12 @@ class JsBridge(
     fun media(event: String?) {
         val e = event ?: return
         activity.runOnUiThread { activity.onMediaEvent(e) }
+    }
+
+    /** One line of the playback log (Prime, JioHotstar, SonyLIV: copy-protection steps). */
+    @JavascriptInterface
+    fun plog(line: String?) {
+        PlaybackLog.add(line ?: return)
     }
 
     /** A web text field was tapped: open the app's own text box for it. */
