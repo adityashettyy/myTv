@@ -22,11 +22,17 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
   a 1920×1080 screen so players don't pick 540p.
 - **Fullscreen by default** when a main video starts. Back exits fullscreen.
 - **Desktop Chrome mode**: OTT sites serve the same player you get on a laptop.
-- **TV controls**: the D-pad moves a mouse pointer, OK clicks, pushing against a screen edge scrolls.
-  During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
+- **YouTube's TV interface**: YouTube opens at youtube.com/tv, the same big-tile layout as the YouTube TV app,
+  driven by the remote. Sign in with the code it shows (on your phone at yt.be/activate). The same ad rules
+  apply. ☰ → Settings → *YouTube: TV interface* switches back to the desktop site.
+- **TV controls**: on other sites the D-pad moves a highlight between links, tiles and buttons, like a TV
+  app; OK opens the highlighted item, and sliding rows are moved along with their own arrows. Hold OK to switch
+  that site to a mouse pointer (remembered per site); hold OK again for the highlight. Pages show larger, with
+  fewer items (☰ → Settings → *Page size*, default 150%). During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
 - **Self-update**: once a month myTv checks this repo's latest release and, if there is a newer version, shows
   its notes and asks before downloading and installing it (☰ → Settings → *Check for updates* any time).
-- **App switcher**: ☰ Menu, holding Back, or the small top-left "☰ Apps" button opens a switcher with the streaming
+- **App switcher**: ☰ Menu, holding Back, or the small top-left "☰ Apps" button (◀ or ▲ past the page's
+  edge, then OK) opens a switcher with the streaming
   sites (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
   pause and settings are there too.
 - **Typing**: picking a text field on a web page opens a text box that the TV keyboard and the phone remote
@@ -50,6 +56,8 @@ options. Turn on USB/network debugging, then use the same `adb` commands, or the
 - **Netflix and Prime Video in a browser** may be held to lower resolution or refused by their DRM checks.
 - Live sports with **server-side inserted ads** can't be fully blocked by any ad blocker.
 - **Google sign-in** may refuse embedded browsers.
+- **YouTube's TV interface** always opens at its home screen: links to a single video open the desktop site.
+- The **highlight** works on most pages; where a site's own menus don't react to it, hold OK for the pointer.
 - If a site breaks, use the ⊘ button or ☰ → *Pause blocking on this site*.
 - ☰ → *About & diagnostics* shows whether your TV's WebView supports early script injection. That is needed for
   the strongest YouTube rules. If it says "NOT supported", update *Android System WebView*.

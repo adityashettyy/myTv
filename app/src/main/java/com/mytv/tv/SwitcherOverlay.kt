@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -26,7 +27,7 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         fun onAction(action: Action)
     }
 
-    enum class Action { HOME, RELOAD, WEBSITE, SHIELD, SETTINGS }
+    enum class Action { HOME, RELOAD, WEBSITE, SHIELD, REMOTE, SETTINGS }
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
@@ -45,7 +46,7 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
 
     val isShowing get() = visibility == View.VISIBLE
 
-    fun show(platforms: List<Platforms.Platform>, currentId: String?, shieldLabel: String) {
+    fun show(platforms: List<Platforms.Platform>, currentId: String?, shieldLabel: String, remoteLabel: String?) {
         panel.removeAllViews()
         panel.addView(label("Switch to", 22f, Color.WHITE, bold = true), wrap().apply { bottomMargin = dp(12) })
 
@@ -73,14 +74,21 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         actions.addView(action("⟳  Reload") { listener.onAction(Action.RELOAD) })
         actions.addView(action("⌕  Website or search") { listener.onAction(Action.WEBSITE) })
         actions.addView(action(shieldLabel) { listener.onAction(Action.SHIELD) })
+        if (remoteLabel != null) actions.addView(action(remoteLabel) { listener.onAction(Action.REMOTE) })
         actions.addView(action("⚙  Settings") { listener.onAction(Action.SETTINGS) })
-        panel.addView(actions, wrap().apply {
+        // Scrolls sideways if the buttons don't fit (the D-pad focus scrolls it along).
+        val actionScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            addView(actions)
+        }
+        panel.addView(actionScroll, wrap().apply {
             topMargin = dp(18)
             gravity = Gravity.CENTER_HORIZONTAL
         })
 
         panel.addView(
-            label("Back closes  ·  Menu ☰ or hold Back opens this from anywhere", 14f, 0xFF8AA3B8.toInt(), bold = false),
+            label("Back closes  ·  Menu ☰ or hold Back opens this anywhere  ·  hold OK: highlight ⇄ pointer", 14f, 0xFF8AA3B8.toInt(), bold = false),
             wrap().apply {
                 topMargin = dp(16)
                 gravity = Gravity.CENTER_HORIZONTAL

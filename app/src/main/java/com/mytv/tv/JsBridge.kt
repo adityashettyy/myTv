@@ -21,15 +21,25 @@ class JsBridge(
     fun rules(url: String?): String {
         val u = url ?: ""
         val host = Domains.hostOf(u)
+        val yt = host == "youtube.com" || host.endsWith(".youtube.com")
+        val ytTv = yt && YouTubeTv.isTvUrl(u)
         val o = JSONObject()
-        o.put("desktop", prefs.desktopMode)
+        o.put("desktop", prefs.desktopMode && !ytTv)
+        o.put("ytTv", ytTv)
         o.put("major", activity.chromeMajor)
         o.put("uaData", !activity.uaMetadataNative)
-        o.put("fs", prefs.autoFullscreen)
+        // YouTube's TV interface is already full screen and drives itself with the remote keys.
+        o.put("fs", prefs.autoFullscreen && !ytTv)
         o.put("hd", prefs.preferHd)
         o.put("noAv1", prefs.avoidAv1)
+        o.put("nav", when {
+            ytTv -> "keys"
+            !prefs.highlightNav || prefs.usesPointer(host) -> "pointer"
+            else -> "focus"
+        })
+        // Page size: lay desktop pages out narrower, like a laptop browser's zoom (150% -> 1280 px).
+        o.put("vw", 1920 * 100 / prefs.pageZoom.coerceIn(100, 200))
 
-        val yt = host == "youtube.com" || host.endsWith(".youtube.com")
         val top = activity.pageHost
         val blocking = prefs.adblock && host.isNotEmpty() && !prefs.isPaused(host) && !prefs.isPaused(top)
         o.put("yt", yt)

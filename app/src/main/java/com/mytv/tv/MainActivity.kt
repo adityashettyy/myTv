@@ -114,13 +114,13 @@ class MainActivity : Activity(), CursorView.Host {
         buildUi()
         installServiceWorkerHook()
         createWebView()
-        webView.loadUrl(intent?.dataString ?: homeToLoad())
+        open(intent?.dataString ?: homeToLoad())
         ui.postDelayed(keepAwakeCheck, 30_000)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        intent?.dataString?.let { webView.loadUrl(it) }
+        intent?.dataString?.let { open(it) }
     }
 
     override fun onResume() {
@@ -297,6 +297,7 @@ class MainActivity : Activity(), CursorView.Host {
                     SwitcherOverlay.Action.WEBSITE -> showWebsiteDialog()
                     SwitcherOverlay.Action.SHIELD -> toggleSitePause()
                     SwitcherOverlay.Action.SETTINGS -> showSettings()
+                    SwitcherOverlay.Action.REMOTE -> toggleRemoteStyle()
                 }
             }
         })
@@ -308,6 +309,7 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     private fun updateAppsButton() {
+        applyCursorVisibility()
         if (inVideoMode() || switcher.isShowing) {
             ui.removeCallbacks(fadeAppsButton)
             appsButton.animate().cancel()
@@ -350,17 +352,21 @@ class MainActivity : Activity(), CursorView.Host {
             return
         }
         textDialog?.dismiss()
-        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel())
-        cursor.visibility = View.INVISIBLE
+        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel(), remoteLabel())
         updateAppsButton()
     }
 
     private fun hideSwitcher() {
         if (!switcher.isShowing) return
         switcher.hide()
-        cursor.visibility = View.VISIBLE
         updateAppsButton()
         webView.requestFocus()
+    }
+
+    private fun remoteLabel(): String? = when (navMode) {
+        Nav.FOCUS -> "🖱  Use pointer here"
+        Nav.POINTER -> if (prefs.highlightNav) "▦  Use highlight here" else null
+        Nav.KEYS -> null
     }
 
     /** Opens a platform where it was last left (not on a sign-in or payment page). */
@@ -368,13 +374,15 @@ class MainActivity : Activity(), CursorView.Host {
         hideSwitcher()
         if (p.id == currentPlatform && Platforms.forUrl(webView.url)?.id == p.id) return
         if (inVideoMode()) exitFullscreen()
-        val last = prefs.lastUrl(p.id)?.takeIf { Platforms.isResumable(it) }
-        webView.loadUrl(last ?: p.startUrl)
+        // YouTube's TV interface keeps its own place, so it always opens at its start.
+        val resume = !(p.id == "yt" && prefs.youtubeTv)
+        val last = prefs.lastUrl(p.id)?.takeIf { resume && Platforms.isResumable(it) }
+        open(last ?: p.startUrl)
     }
 
     private fun goHome() {
         if (inVideoMode()) exitFullscreen()
-        webView.loadUrl(homeToLoad())
+        open(homeToLoad())
     }
 
     /** The built-in home page, told the tile order (most used first) in its #fragment. */
@@ -599,8 +607,55 @@ class MainActivity : Activity(), CursorView.Host {
         wv.webChromeClient = Chrome()
     }
 
+    /** True while the WebView presents itself as a smart TV (YouTube's TV interface). */
+    private var tvUa = false
+
+    /** Switches between the desktop and smart-TV identity for [url]; true if it changed. */
+    private fun prepareUa(url: String?): Boolean {
+        val wantTv = prefs.youtubeTv && YouTubeTv.isTvUrl(url)
+        if (wantTv == tvUa) return false
+        tvUa = wantTv
+        applyUserAgent(webView.settings)
+        return true
+    }
+
+    /** All app-started navigation goes through here: YouTube's front page opens its TV interface. */
+    private fun open(url: String) {
+        val target = YouTubeTv.rewrite(url, prefs.youtubeTv)
+        prepareUa(target)
+        webView.loadUrl(target)
+    }
+
     private fun applyUserAgent(s: WebSettings) {
         uaMetadataNative = false
+        if (tvUa) {
+            s.userAgentString = YouTubeTv.userAgent(chromeMajor)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                try {
+                    val full = "$chromeMajor.0.0.0"
+                    val md = UserAgentMetadata.Builder()
+                        .setBrandVersionList(listOf(
+                            UserAgentMetadata.BrandVersion.Builder().setBrand("Chromium")
+                                .setMajorVersion(chromeMajor.toString()).setFullVersion(full).build(),
+                            UserAgentMetadata.BrandVersion.Builder().setBrand("Not_A Brand")
+                                .setMajorVersion("24").setFullVersion("24.0.0.0").build(),
+                        ))
+                        .setFullVersion(full)
+                        .setPlatform("Linux")
+                        .setPlatformVersion("")
+                        .setArchitecture("arm")
+                        .setModel("")
+                        .setMobile(false)
+                        .setBitness(32)
+                        .setWow64(false)
+                        .build()
+                    WebSettingsCompat.setUserAgentMetadata(s, md)
+                    uaMetadataNative = true
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
         if (!prefs.desktopMode) {
             s.userAgentString = null
             return
@@ -653,7 +708,7 @@ class MainActivity : Activity(), CursorView.Host {
         } catch (_: Exception) {
         }
         createWebView()
-        webView.loadUrl(url ?: homeToLoad())
+        open(url ?: homeToLoad())
     }
 
     /** Network-level ad blocking. Runs on a WebView background thread. */
@@ -694,13 +749,24 @@ class MainActivity : Activity(), CursorView.Host {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
             val scheme = uri.scheme?.lowercase() ?: return true
+            if ((scheme == "http" || scheme == "https") && request.isForMainFrame) {
+                // Page links into YouTube's front page open its TV interface; crossing between it
+                // and other sites switches the TV/desktop identity before the page loads.
+                val url = uri.toString()
+                val target = YouTubeTv.rewrite(url, prefs.youtubeTv)
+                val wantTv = prefs.youtubeTv && YouTubeTv.isTvUrl(target)
+                if (target != url || wantTv != tvUa) {
+                    ui.post { open(target) }
+                    return true
+                }
+            }
             if (scheme in setOf("http", "https", "about", "data", "blob", "javascript")) return false
             if (scheme == "file") return !uri.toString().startsWith("file:///android_asset/")
             if (scheme == "intent") {
                 try {
                     val fallback = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
                         .getStringExtra("browser_fallback_url")
-                    if (fallback != null && fallback.startsWith("http")) view.loadUrl(fallback)
+                    if (fallback != null && fallback.startsWith("http")) open(fallback)
                 } catch (_: Exception) {
                 }
             }
@@ -709,12 +775,25 @@ class MainActivity : Activity(), CursorView.Host {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (url.startsWith("http") && prepareUa(url)) {
+                // Reached by Back/Forward with the other identity: load it again with the right one.
+                view.stopLoading()
+                ui.post { view.loadUrl(url) }
+                return
+            }
             pageHost = Uri.parse(url).host ?: ""
             blockedOnPage.set(0)
             textDialog?.dismiss()
+            setNavMode(navModeFor(url))
             peekAppsButton()
             if (!docStartScript) view.evaluateJavascript(bootstrapScript, null)
             if (jsFullscreen) onMediaEvent("fs-off")
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            // The built-in home page may not get the document-start script (local file): run it
+            // now so the remote's highlight works there too. It runs only once per page.
+            if (url.startsWith("file:///android_asset/")) view.evaluateJavascript(bootstrapScript, null)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -779,6 +858,25 @@ class MainActivity : Activity(), CursorView.Host {
     // ================================================================ media events
 
     fun onMediaEvent(event: String) {
+        // Reports from the TV highlight (page script section 7) and YouTube's TV interface.
+        when {
+            event.startsWith("tap:") -> {
+                if (navMode == Nav.FOCUS && !inVideoMode()) pagePoint(event.substring(4))?.let { (x, y) -> cursorClick(x, y) }
+                return
+            }
+            event.startsWith("hover:") -> {
+                if (navMode == Nav.FOCUS && !inVideoMode()) pagePoint(event.substring(6))?.let { (x, y) -> cursorHover(x, y) }
+                return
+            }
+            event == "nav-edge" -> {
+                if (navMode == Nav.FOCUS) armAppsButton()
+                return
+            }
+            event == "yttv-exit" -> {
+                if (YouTubeTv.isTvUrl(webView.url)) goHome()
+                return
+            }
+        }
         when (event) {
             "playing" -> {
                 lastPlayingAt = SystemClock.uptimeMillis()
@@ -902,7 +1000,7 @@ class MainActivity : Activity(), CursorView.Host {
                     }
                 } else {
                     ui.removeCallbacks(backHeld)
-                    handleBack()
+                    if (navMode == Nav.KEYS && !inVideoMode()) sendKeyToPage(KeyEvent.KEYCODE_ESCAPE) else handleBack()
                 }
                 return true
             }
@@ -938,8 +1036,65 @@ class MainActivity : Activity(), CursorView.Host {
             }
         }
 
+        val isOk = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER
+        val dir = when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> "up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            else -> null
+        }
+
+        // The highlight went past the page's top/left edge: OK now opens the switcher.
+        if (appsArmed() && !inVideoMode()) {
+            if (isOk) {
+                if (!down) {
+                    disarmApps()
+                    openSwitcher()
+                }
+                return true
+            }
+            if (dir != null && down) {
+                disarmApps()
+                if (dir == "up" || dir == "left") return true
+            }
+        }
+
+        if (!inVideoMode()) {
+            when (navMode) {
+                Nav.KEYS -> if (dir != null || isOk) {
+                    if (!webView.hasFocus()) webView.requestFocus()
+                    return webView.dispatchKeyEvent(event) || true
+                }
+                Nav.FOCUS -> {
+                    if (dir != null) {
+                        if (down) jsNav(dir)
+                        return true
+                    }
+                    if (isOk) {
+                        okWithHold(event) { _, _ -> jsNav("ok") }
+                        return true
+                    }
+                }
+                Nav.POINTER -> if (isOk) {
+                    okWithHold(event) { d, u ->
+                        cursor.onKey(d)
+                        cursor.onKey(u)
+                    }
+                    return true
+                }
+            }
+        }
+
         if (cursor.onKey(event)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun sendKeyToPage(code: Int) {
+        if (!webView.hasFocus()) webView.requestFocus()
+        val t = SystemClock.uptimeMillis()
+        webView.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0))
+        webView.dispatchKeyEvent(KeyEvent(t, t + 30, KeyEvent.ACTION_UP, code, 0))
     }
 
     private val backHeld = Runnable {
@@ -957,7 +1112,7 @@ class MainActivity : Activity(), CursorView.Host {
             return
         }
         if (!isHome(webView.url)) {
-            webView.loadUrl(homeToLoad())
+            open(homeToLoad())
             return
         }
         val now = SystemClock.uptimeMillis()
@@ -978,7 +1133,124 @@ class MainActivity : Activity(), CursorView.Host {
         }
         if (inVideoMode()) exitFullscreen()
         webView.requestFocus()
-        webView.loadUrl(url)
+        open(url)
+    }
+
+    // ============================================= remote: highlight, pointer or site keys
+
+    /**
+     * FOCUS: TV-style highlight that jumps between items (page script section 7).
+     * POINTER: the on-screen mouse pointer. KEYS: the page drives itself (YouTube's TV interface).
+     */
+    private enum class Nav { POINTER, FOCUS, KEYS }
+
+    private var navMode = Nav.POINTER
+    private var appsArmedUntil = 0L
+    private var okHoldFired = false
+    private var okDown: KeyEvent? = null
+
+    private fun navModeFor(url: String?): Nav = when {
+        prefs.youtubeTv && YouTubeTv.isTvUrl(url) -> Nav.KEYS
+        !prefs.highlightNav || prefs.usesPointer(Domains.hostOf(url)) -> Nav.POINTER
+        else -> Nav.FOCUS
+    }
+
+    private fun setNavMode(m: Nav) {
+        navMode = m
+        applyCursorVisibility()
+    }
+
+    private fun applyCursorVisibility() {
+        // During fullscreen video the pointer (shown with up/down) reaches the player's own controls.
+        val pointer = navMode == Nav.POINTER || inVideoMode()
+        cursor.visibility = if (pointer && !switcher.isShowing) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun jsNav(cmd: String) {
+        val fn = prefs.bridgeName + "_nav"
+        webView.evaluateJavascript("(function(){var f=window['$fn'];return f?f('$cmd'):'absent';})()") { res ->
+            if (res != null && res.contains("absent") && navMode == Nav.FOCUS) {
+                // The page script isn't running on this page: use the pointer here instead.
+                setNavMode(Nav.POINTER)
+                cursor.wake()
+            }
+        }
+    }
+
+    /** Hold OK: switch this site between the highlight and the pointer (remembered per site). */
+    private fun toggleRemoteStyle() {
+        val host = pageHost
+        val site = if (host.isEmpty()) "this page" else Domains.registrable(host)
+        when (navMode) {
+            Nav.FOCUS -> {
+                prefs.setUsesPointer(host, true)
+                jsNav("reset")
+                setNavMode(Nav.POINTER)
+                cursor.wake()
+                toast("Pointer on $site · hold OK for the highlight again")
+            }
+            Nav.POINTER -> {
+                if (!prefs.highlightNav) {
+                    toast("Highlight is off · turn it on in Settings")
+                    return
+                }
+                prefs.setUsesPointer(host, false)
+                val fn = prefs.bridgeName + "_nav"
+                webView.evaluateJavascript("typeof window['$fn']") { type ->
+                    if (type != null && type.contains("function")) setNavMode(Nav.FOCUS) else webView.reload()
+                }
+                toast("Highlight on $site · hold OK for the pointer")
+            }
+            Nav.KEYS -> Unit
+        }
+    }
+
+    /** OK with a hold: a short press runs [tap]; holding it switches highlight/pointer. */
+    private fun okWithHold(event: KeyEvent, tap: (KeyEvent, KeyEvent) -> Unit) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                okHoldFired = false
+                okDown = KeyEvent(event)
+                ui.removeCallbacks(okHeld)
+                ui.postDelayed(okHeld, OK_HOLD_MS)
+            }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            ui.removeCallbacks(okHeld)
+            val d = okDown
+            okDown = null
+            if (!okHoldFired && d != null) tap(d, event)
+            okHoldFired = false
+        }
+    }
+
+    private val okHeld = Runnable {
+        okHoldFired = true
+        toggleRemoteStyle()
+    }
+
+    /** The highlight was pushed past the page's top or left edge: offer the Apps button. */
+    private fun armAppsButton() {
+        appsArmedUntil = SystemClock.uptimeMillis() + 3_000
+        peekAppsButton(3_000)
+        appsButton.isPressed = true
+        ui.postDelayed({ if (!appsArmed()) appsButton.isPressed = false }, 3_050)
+    }
+
+    private fun appsArmed() = SystemClock.uptimeMillis() < appsArmedUntil
+
+    private fun disarmApps() {
+        appsArmedUntil = 0
+        appsButton.isPressed = false
+    }
+
+    /** Page coordinates as fractions of the visible page -> a real tap/hover at that spot. */
+    private fun pagePoint(spec: String): Pair<Float, Float>? {
+        val p = spec.split(',')
+        val fx = p.getOrNull(0)?.toFloatOrNull() ?: return null
+        val fy = p.getOrNull(1)?.toFloatOrNull() ?: return null
+        if (fx !in -0.01f..1.01f || fy !in -0.01f..1.01f) return null
+        val r = rectInRoot(webView)
+        return Pair(r.left + fx * r.width(), r.top + fy * r.height())
     }
 
     // ==================================================================== cursor host
@@ -1092,6 +1364,19 @@ class MainActivity : Activity(), CursorView.Host {
             prefs.avoidAv1 = !prefs.avoidAv1
             webView.reload()
         }
+        items += "YouTube: TV interface ${onOff(prefs.youtubeTv)}" to {
+            prefs.youtubeTv = !prefs.youtubeTv
+            toast(if (prefs.youtubeTv) "YouTube opens in its TV interface" else "YouTube opens as the desktop site")
+            val onYouTube = Platforms.forUrl(webView.url)?.id == "yt"
+            if (onYouTube) open(if (prefs.youtubeTv) YouTubeTv.URL else "https://www.youtube.com/")
+        }
+        items += "Remote: ${if (prefs.highlightNav) "highlight (TV style)" else "pointer"}" to {
+            prefs.highlightNav = !prefs.highlightNav
+            toast(if (prefs.highlightNav) "Remote moves a highlight · hold OK for the pointer" else "Remote moves a pointer")
+            setNavMode(navModeFor(webView.url))
+            webView.reload()
+        }
+        items += "Page size: ${prefs.pageZoom}%" to { choosePageSize() }
         items += "Desktop site mode: ${onOff(prefs.desktopMode)}" to {
             prefs.desktopMode = !prefs.desktopMode
             applyUserAgent(webView.settings)
@@ -1119,6 +1404,26 @@ class MainActivity : Activity(), CursorView.Host {
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("myTv")
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
+            .show()
+    }
+
+    private fun choosePageSize() {
+        val sizes = intArrayOf(100, 125, 150, 175)
+        val labels = sizes.map { s ->
+            when (s) {
+                100 -> "100%  (laptop size, most items)"
+                150 -> "150%  (default, TV size)"
+                175 -> "175%  (largest, fewest items)"
+                else -> "$s%"
+            }
+        }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Page size")
+            .setSingleChoiceItems(labels, sizes.indexOf(prefs.pageZoom)) { d, which ->
+                prefs.pageZoom = sizes[which]
+                d.dismiss()
+                webView.reload()
+            }
             .show()
     }
 
@@ -1168,5 +1473,6 @@ class MainActivity : Activity(), CursorView.Host {
 
     companion object {
         private const val BACK_HOLD_MS = 650L
+        private const val OK_HOLD_MS = 700L
     }
 }

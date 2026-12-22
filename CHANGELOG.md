@@ -2,6 +2,12 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.0
+- YouTube opens in its TV interface (big tiles, made for the remote). Sign in with the code it shows. Switch back in Settings → YouTube: TV interface.
+- TV-style remote on other sites: the D-pad moves a highlight between tiles and buttons and OK opens them. Hold OK to use the pointer on a site instead (remembered); hold OK again for the highlight.
+- Pages show larger with fewer items on screen (Settings → Page size, default 150%). Video still plays in 1080p.
+- ◀ or ▲ past the page's edge lights up the ☰ Apps button; OK then opens the app switcher.
+
 ## 0.1.2
 - Checks GitHub once a month for a new version and asks before updating (Settings → Check for updates).
 - Filter lists refresh every 10 days; uBlock's quick fixes (YouTube) still refresh daily.

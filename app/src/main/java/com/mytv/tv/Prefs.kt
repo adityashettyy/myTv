@@ -30,6 +30,35 @@ class Prefs(context: Context) {
         get() = bool("desktop_mode", true)
         set(v) = putBool("desktop_mode", v)
 
+    /** Open YouTube in its own TV interface (youtube.com/tv) instead of the desktop site. */
+    var youtubeTv: Boolean
+        get() = bool("youtube_tv", true)
+        set(v) = putBool("youtube_tv", v)
+
+    /** TV-style remote: a highlight that jumps between tiles and buttons (false = mouse pointer). */
+    var highlightNav: Boolean
+        get() = bool("highlight_nav", true)
+        set(v) = putBool("highlight_nav", v)
+
+    /** Page size in percent, like a laptop browser's zoom (bigger = fewer, larger tiles on screen). */
+    var pageZoom: Int
+        get() = sp.getInt("page_zoom", 150)
+        set(v) = sp.edit().putInt("page_zoom", v).apply()
+
+    @Volatile
+    private var pointerSites: Set<String> = HashSet(sp.getStringSet("pointer_sites", emptySet()) ?: emptySet())
+
+    /** Sites where the user switched the remote to the mouse pointer. */
+    fun usesPointer(host: String): Boolean = host.isNotEmpty() && pointerSites.contains(Domains.registrable(host))
+
+    fun setUsesPointer(host: String, pointer: Boolean) {
+        if (host.isEmpty()) return
+        val next = HashSet(pointerSites)
+        if (pointer) next.add(Domains.registrable(host)) else next.remove(Domains.registrable(host))
+        pointerSites = next
+        sp.edit().putStringSet("pointer_sites", next).apply()
+    }
+
     var homeUrl: String
         get() = sp.getString("home", HOME_DEFAULT) ?: HOME_DEFAULT
         set(v) = sp.edit().putString("home", v).apply()

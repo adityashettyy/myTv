@@ -90,13 +90,20 @@
     defineGetter(SP, 'availHeight', 1040);
     defineGetter(SP, 'colorDepth', 24);
     defineGetter(SP, 'pixelDepth', 24);
-    // DPR 1 + 1920px layout => players choose 1080p, not 540p (TV density) or 4K (DPR 2).
-    defineGetter(W, 'devicePixelRatio', 1);
+    // The page is laid out VW px wide (1920 / page size, like a laptop's browser zoom) and the
+    // pixel ratio makes up the rest, so players still see 1920 device px and choose 1080p,
+    // not 540p (TV density) or 4K.
+    var VW = Math.max(960, Math.min(1920, cfg.vw || 1920));
+    defineGetter(W, 'devicePixelRatio', 1920 / VW);
     if (isTop) forceDesktopViewport();
+  } else if (cfg.ytTv) {
+    // YouTube's TV interface: look like the smart-TV browser the user agent names.
+    defineGetter(Navigator.prototype, 'platform', 'Linux armv7l');
+    defineGetter(Navigator.prototype, 'maxTouchPoints', 0);
   }
 
   function forceDesktopViewport() {
-    var content = 'width=1920';
+    var content = 'width=' + VW;
     var ensure = function () {
       var metas = document.querySelectorAll('meta[name="viewport"]');
       if (metas.length === 0) {
@@ -1051,6 +1058,13 @@
   // --------------------------------------------------------- 4. YouTube
   if (cfg.yt && isTop) youtube();
 
+  // YouTube's TV interface "exits" by closing its window: go back to myTv's home instead.
+  if (cfg.ytTv && isTop) {
+    try {
+      W.close = function () { report('yttv-exit'); };
+    } catch (e) {}
+  }
+
   function youtube() {
     if (cfg.hd) {
       try {
@@ -1065,7 +1079,8 @@
     var wasAd = false, savedMuted = false, lastQualityKey = '';
     var SKIP = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button';
     setInterval(function () {
-      var player = document.getElementById('movie_player');
+      // #movie_player on the desktop site; the TV interface uses the same player core.
+      var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
       if (!player) return;
       var video = player.querySelector('video.html5-main-video') || player.querySelector('video');
       var ad = cfg.ytAds && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
@@ -1531,6 +1546,237 @@
               walk(f, depth + 1);
             }
           })(W, 0);
+        }
+      });
+    } catch (e) {}
+  }
+
+  // ------------------------------------------- 7. TV remote: highlight navigation
+  // Like a TV app: the remote's arrows move a highlight between links, buttons and tiles, and OK
+  // taps the highlighted item for real (through the app), so the site reacts exactly as to a
+  // click. The highlighted item also gets a real hover, which reveals the site's own row arrows
+  // and previews. The app calls window[BRIDGE + '_nav']('up' | 'down' | 'left' | 'right' | 'ok').
+  if (isTop && cfg.nav === 'focus') tvNav();
+
+  function tvNav() {
+    var SEL = 'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],' +
+      '[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="switch"],[role="gridcell"],' +
+      '[tabindex]:not([tabindex="-1"]),[onclick]';
+    var RING = ATTR + '-ring';
+    var cur = null, ring = null, ringStyle = null;
+
+    function usable(el, r) {
+      if (r.width < 6 || r.height < 6 || el === ring) return false;
+      if (el.disabled || el.getAttribute('aria-hidden') === 'true') return false;
+      var s = getComputedStyle(el);
+      return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0.05;
+    }
+
+    // The topmost open dialog, if any: the highlight stays inside it, like on a TV.
+    function scope() {
+      var ds = document.querySelectorAll('[aria-modal="true"],[role="dialog"],[role="alertdialog"],dialog[open]');
+      for (var i = ds.length - 1; i >= 0; i--) {
+        var r = ds[i].getBoundingClientRect();
+        if (r.width > 40 && r.height > 40 && getComputedStyle(ds[i]).visibility !== 'hidden') return ds[i];
+      }
+      return document;
+    }
+
+    function candidates() {
+      var vw = W.innerWidth, vh = W.innerHeight, out = [];
+      var els = scope().querySelectorAll(SEL);
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i], r = el.getBoundingClientRect();
+        if (r.bottom < -vh * 2 || r.top > vh * 3 || r.right < -vw * 2 || r.left > vw * 3) continue;
+        if (usable(el, r)) out.push({ el: el, r: r });
+      }
+      return out;
+    }
+
+    // At least half of it on screen (big banners are often cut off at the bottom).
+    function inView(r) {
+      var w = Math.min(r.right, W.innerWidth) - Math.max(r.left, 0);
+      var h = Math.min(r.bottom, W.innerHeight) - Math.max(r.top, 0);
+      return w > 0 && h > 0 && w * h >= r.width * r.height * 0.5;
+    }
+
+    // First highlight: the biggest item on screen (a hero banner or first big tile), like TV apps.
+    function startItem(list) {
+      var best = null, bestA = 0;
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i].r;
+        if (!inView(r) || r.top < W.innerHeight * 0.08) continue;
+        var a = r.width * r.height;
+        if (a > bestA) { best = list[i]; bestA = a; }
+      }
+      if (!best) for (var j = 0; j < list.length; j++) if (inView(list[j].r)) { best = list[j]; break; }
+      return best;
+    }
+
+    // Lower is better; -1 = not in that direction.
+    function score(a, b, d) {
+      var acx = a.left + a.width / 2, acy = a.top + a.height / 2;
+      var bcx = b.left + b.width / 2, bcy = b.top + b.height / 2;
+      var primary, cross, overlap;
+      if (d === 'right' || d === 'left') {
+        if (d === 'right' ? (bcx <= acx + 1 || b.right <= a.right) : (bcx >= acx - 1 || b.left >= a.left)) return -1;
+        primary = d === 'right' ? Math.max(0, b.left - a.right) : Math.max(0, a.left - b.right);
+        overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        cross = overlap > Math.min(a.height, b.height) * 0.3 ? 0 : Math.abs(bcy - acy);
+        return primary + cross * 4 + Math.abs(bcy - acy) * 0.1;
+      }
+      if (d === 'down' ? (bcy <= acy + 1 || b.bottom <= a.bottom) : (bcy >= acy - 1 || b.top >= a.top)) return -1;
+      primary = d === 'down' ? Math.max(0, b.top - a.bottom) : Math.max(0, a.top - b.bottom);
+      overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      cross = overlap > 0 ? 0 : Math.abs(bcx - acx);
+      // Prefer the item under the current one, then the one closest to its left edge (grid columns).
+      return primary * 1.5 + cross * 2 + Math.abs(b.left - a.left) * 0.15;
+    }
+
+    // The part of the item that can be seen: rows that slide clip their tiles to the row's own box.
+    function shown(el) {
+      var r = el.getBoundingClientRect();
+      var c = { left: 0, top: 0, right: W.innerWidth, bottom: W.innerHeight };
+      for (var a = el.parentElement, i = 0; a && a !== document.body && i < 10; a = a.parentElement, i++) {
+        var s = getComputedStyle(a);
+        if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+        var b = a.getBoundingClientRect();
+        if (s.overflowX !== 'visible') { c.left = Math.max(c.left, b.left); c.right = Math.min(c.right, b.right); }
+        if (s.overflowY !== 'visible') { c.top = Math.max(c.top, b.top); c.bottom = Math.min(c.bottom, b.bottom); }
+      }
+      return { r: r, c: c };
+    }
+
+    function point(el) {
+      var sh = shown(el), r = sh.r, c = sh.c, vv = W.visualViewport;
+      var l = Math.max(r.left, c.left), rt = Math.min(r.right, c.right);
+      var t = Math.max(r.top, c.top), b = Math.min(r.bottom, c.bottom);
+      if (rt <= l) { l = Math.max(r.left, 0); rt = Math.min(r.right, W.innerWidth); }
+      if (b <= t) { t = Math.max(r.top, 0); b = Math.min(r.bottom, W.innerHeight); }
+      var x = l + (rt - l) / 2, y = t + (b - t) / 2;
+      var ox = vv ? vv.offsetLeft : 0, oy = vv ? vv.offsetTop : 0;
+      var w = vv ? vv.width : W.innerWidth, h = vv ? vv.height : W.innerHeight;
+      // Fractions of the visible area: the app maps them to screen pixels whatever the zoom.
+      return ((x - ox) / w).toFixed(4) + ',' + ((y - oy) / h).toFixed(4);
+    }
+
+    function ensureRing() {
+      if (ring && ring.isConnected) return ring;
+      if (!ringStyle) {
+        ringStyle = addStyle('[' + RING + ']{position:fixed!important;pointer-events:none!important;' +
+          'z-index:2147483646!important;border:3px solid #4fc3f7!important;border-radius:10px!important;' +
+          'box-shadow:0 0 0 3px rgba(4,18,28,.75),0 0 24px 6px rgba(79,195,247,.6)!important;margin:0!important;' +
+          'padding:0!important;box-sizing:border-box!important;background:transparent!important;' +
+          'transition:left .12s ease-out,top .12s ease-out,width .12s ease-out,height .12s ease-out!important}');
+      }
+      ring = document.createElement('div');
+      ring.setAttribute(RING, '');
+      ring.style.display = 'none';
+      (document.documentElement || document).appendChild(ring);
+      return ring;
+    }
+
+    function place() {
+      if (!ring && !cur) return;
+      var hide = !cur || !cur.isConnected || pseudoEl || document.fullscreenElement;
+      ensureRing();
+      if (hide) { ring.style.display = 'none'; return; }
+      var r = cur.getBoundingClientRect();
+      ring.style.display = 'block';
+      ring.style.left = (r.left - 5) + 'px';
+      ring.style.top = (r.top - 5) + 'px';
+      ring.style.width = (r.width + 10) + 'px';
+      ring.style.height = (r.height + 10) + 'px';
+    }
+    function follow(ms) {
+      var until = Date.now() + ms;
+      (function f() { place(); if (Date.now() < until) W.requestAnimationFrame(f); })();
+    }
+    W.addEventListener('scroll', place, true);
+    W.addEventListener('resize', place);
+
+    function setCur(el, d) {
+      cur = el;
+      try {
+        if (/^(A|BUTTON|SELECT|SUMMARY)$/.test(el.tagName) || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
+      } catch (e) {}
+      var sh = shown(el), r = sh.r, vh = W.innerHeight;
+      var needY = r.top < vh * 0.12 || r.bottom > vh * 0.9, needX = clippedX(sh);
+      if (needY || needX) {
+        try {
+          el.scrollIntoView({ block: needY ? 'center' : 'nearest', inline: needX ? 'center' : 'nearest', behavior: 'smooth' });
+        } catch (e) { try { el.scrollIntoView(); } catch (x) {} }
+      }
+      follow(900);
+      setTimeout(function () {
+        if (cur !== el) return;
+        report('hover:' + point(el));
+        if (needX && (d === 'left' || d === 'right')) nudgeRow(el, d);
+      }, 420);
+    }
+
+    // Rows that slide instead of scrolling: press the row's own next/previous arrow.
+    function clippedX(sh) { return sh.r.left < sh.c.left - 2 || sh.r.right > sh.c.right + 2; }
+
+    function nudgeRow(el, d) {
+      if (!clippedX(shown(el))) return;
+      var re = d === 'right' ? /\b(next|right|forward)\b|scroll[-_ ]?right|chevron[-_ ]?right|arrow[-_ ]?right/i
+        : /\b(prev|previous|left)\b|scroll[-_ ]?left|chevron[-_ ]?left|arrow[-_ ]?left/i;
+      for (var a = el.parentElement, i = 0; a && a !== document.body && i < 7; a = a.parentElement, i++) {
+        var bs = a.querySelectorAll('button,[role="button"]');
+        for (var j = 0; j < bs.length; j++) {
+          var b = bs[j];
+          if (b === el || b.contains(el)) continue;
+          var label = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' +
+            (typeof b.className === 'string' ? b.className : '') + ' ' + (b.getAttribute('data-testid') || '');
+          if (re.test(label) && b.getBoundingClientRect().width > 0) {
+            report('tap:' + point(b));
+            setTimeout(function () { follow(900); }, 50);
+            return;
+          }
+        }
+      }
+    }
+
+    // The highlighted item went off screen (the page scrolled by itself): start again from what's visible.
+    function lost() {
+      if (!cur || !cur.isConnected) return true;
+      var r = cur.getBoundingClientRect();
+      return r.bottom <= 0 || r.top >= W.innerHeight || r.right <= 0 || r.left >= W.innerWidth || r.width < 2;
+    }
+
+    function move(d) {
+      var list = candidates();
+      if (lost()) {
+        var s = startItem(list);
+        if (s) { setCur(s.el, d); return 'moved'; }
+        W.scrollBy({ top: (d === 'up' ? -1 : 1) * W.innerHeight * 0.6, behavior: 'smooth' });
+        return 'scrolled';
+      }
+      var a = cur.getBoundingClientRect(), best = null, bestS = Infinity;
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (c.el === cur || c.el.contains(cur) || cur.contains(c.el)) continue;
+        var sc = score(a, c.r, d);
+        if (sc >= 0 && sc < bestS) { best = c; bestS = sc; }
+      }
+      if (best) { setCur(best.el, d); return 'moved'; }
+      if (d === 'left' || (d === 'up' && W.scrollY <= 2)) { report('nav-edge'); return 'edge'; }
+      W.scrollBy({ top: (d === 'up' ? -1 : 1) * W.innerHeight * 0.6, behavior: 'smooth' });
+      setTimeout(function () { follow(600); }, 50);
+      return 'scrolled';
+    }
+
+    try {
+      Object.defineProperty(W, BRIDGE + '_nav', {
+        value: function (cmd) {
+          if (cmd === 'ok') {
+            if (lost()) return move('down');
+            report('tap:' + point(cur));
+            return 'tap';
+          }
+          if (cmd === 'reset') { cur = null; place(); return 'ok'; }
+          return move(cmd);
         }
       });
     } catch (e) {}
