@@ -2,6 +2,13 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.6
+- JioHotstar: before asking for a show's licence, Hotstar's player checks whether the screen is copy-protected (HDCP) and stopped without a word when this TV's browser engine said no. The TV's own built-in screen has no cable to protect, so myTv now gives the answer a laptop's browser gives. This was where shows spun after the ad. Other sites are unchanged.
+- "Prefer 1080p" is gone from Settings and switched off: YouTube and the other sites pick their own quality again, so YouTube offers its higher qualities (up to 4K) where the video has them.
+- The remote's highlight is now bold white instead of blue.
+- Home screen: just the 4 apps. The notice line, the website search bar and the remote tips are gone.
+- Blank screen after Prime: when the TV stops a heavy page to free memory, myTv rebuilt it by opening the same page again, and could end up blank. Now, if a page is stopped twice within a minute, myTv goes back to the home screen instead. A page waiting in the background opens only when myTv is in front again. Each stop is noted in the Playback log.
+
 ## 0.2.5
 - JioHotstar: tells Hotstar the copy-protection level this TV's browser engine really has, instead of the hardware level 0.2.3 claimed by mistake (which likely made shows spin after the ad). To compare, Settings → "JioHotstar copy protection" switches to the level a laptop's browser reports.
 - Prime Video, JioHotstar, SonyLIV: myTv no longer claims hardware-level copy protection; it only steps the laptop level down to the basic one.

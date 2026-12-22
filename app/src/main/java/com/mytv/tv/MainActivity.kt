@@ -101,6 +101,9 @@ class MainActivity : Activity(), CursorView.Host {
     private var awaitingInstallPermission: Updater.Release? = null
     private var updateDialog: AlertDialog? = null
     private val ui = Handler(Looper.getMainLooper())
+    private var resumed = false
+    private var pageGoneAt = 0L                   // when the page engine last stopped
+    private var reopenOnResume: String? = null    // page to load once myTv is in front again
 
     // ===================================================================== lifecycle
 
@@ -125,8 +128,10 @@ class MainActivity : Activity(), CursorView.Host {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         webView.onResume()
         webView.resumeTimers()
+        reopenOnResume?.let { reopenOnResume = null; open(it) }
         filters.refreshIfDue()
         val waiting = awaitingInstallPermission
         if (waiting != null) {
@@ -139,6 +144,7 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     override fun onPause() {
+        resumed = false
         webView.onPause()
         webView.pauseTimers()
         persistBlockedCount()
@@ -709,7 +715,21 @@ class MainActivity : Activity(), CursorView.Host {
         } catch (_: Exception) {
         }
         createWebView()
-        open(url ?: homeToLoad())
+        // Stopped again within a minute: that page doesn't fit in memory, so go home instead of
+        // reopening it (reopening it again and again left a blank screen).
+        val now = SystemClock.uptimeMillis()
+        val again = pageGoneAt > 0 && now - pageGoneAt < 60_000
+        pageGoneAt = now
+        val target = if (again || url == null || isHome(url)) homeToLoad() else url
+        if (again) PlaybackLog.add("stopped again: back to home")
+        if (resumed) {
+            if (again) toast("That page needed more memory than the TV had; back to home")
+            open(target)
+        } else {
+            // In the background: load nothing now; open the page when myTv is in front again.
+            webView.onPause()
+            reopenOnResume = target
+        }
     }
 
     /** Network-level ad blocking. Runs on a WebView background thread. */
@@ -803,8 +823,13 @@ class MainActivity : Activity(), CursorView.Host {
 
         @TargetApi(26)
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            // Low-memory TVs kill the renderer; rebuild instead of crashing.
+            // Low-memory TVs stop the page engine (often while myTv is in the background);
+            // rebuild instead of crashing. Noted in the Playback log.
             val url = view.url
+            PlaybackLog.add(
+                "page stopped (" + (if (detail.didCrash()) "crashed" else "closed by the TV to free memory") +
+                    "): " + (url?.let { Domains.hostOf(it) } ?: "?"),
+            )
             ui.post { recreateWebView(url) }
             return true
         }
@@ -1364,10 +1389,6 @@ class MainActivity : Activity(), CursorView.Host {
         }
         items += "Auto fullscreen video: ${onOff(prefs.autoFullscreen)}" to {
             prefs.autoFullscreen = !prefs.autoFullscreen
-            webView.reload()
-        }
-        items += "Prefer 1080p: ${onOff(prefs.preferHd)}" to {
-            prefs.preferHd = !prefs.preferHd
             webView.reload()
         }
         items += "Avoid AV1 codec (smoother on older sticks): ${onOff(prefs.avoidAv1)}" to {

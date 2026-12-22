@@ -264,6 +264,7 @@
     } catch (e) {}
     drmLog();
     if (cfg.hsDrm) hsDrmLevel(cfg.hsDrm === 'laptop' ? ['SW_SECURE_DECODE'] : ['SW_SECURE_CRYPTO']);
+    if (cfg.hsDrm) hsHdcp();
   }
 
   // ------------------------------------------------------------- playback log
@@ -374,6 +375,26 @@
         return oSend.apply(this, arguments);
       };
     } catch (e) {}
+  }
+
+  // ------------------------------------------------- JioHotstar: the screen-protection check
+  // Before it asks for a licence, Hotstar's player asks whether the screen is protected (HDCP
+  // 2.2) and stops without a word unless the answer is "usable". The TV's picture goes to its
+  // own built-in panel, with no cable to protect (About: "HDCP: no digital output"), but the
+  // browser engine still answers "output-restricted". A laptop's browser answers "usable"; so
+  // does this, on JioHotstar only. Any other answer is passed on unchanged.
+  function hsHdcp() {
+    var P = W.MediaKeys && MediaKeys.prototype, orig = P && P.getStatusForPolicy;
+    if (typeof orig !== 'function') return;
+    P.getStatusForPolicy = function (policy) {
+      var r = orig.apply(this, arguments);
+      if (!r || typeof r.then !== 'function') return r;
+      return r.then(function (v) {
+        if (v !== 'output-restricted') return v;
+        plog('HDCP ' + ((policy && policy.minHdcpVersion) || '') + ': built-in screen, answered usable');
+        return 'usable';
+      });
+    };
   }
 
   // ------------------------------------------------- JioHotstar: the level it asks for
@@ -1894,6 +1915,10 @@
     // side menu and preview cards over the page, and its rows are carousels that slide.
     var HS = /(^|\.)hotstar\.com$/.test(location.hostname);
     var NSEL = HS ? SEL + ',[data-testid="action"]' : SEL;
+    // Prime Video gets its own rules too (pv* below): a fixed bar on top, a rotating banner,
+    // rows that scroll sideways, and hovers that open expanded cards and drop-down menus.
+    // Off until they're tested on the TV; Prime uses the general rules meanwhile.
+    var PV = false && /(^|\.)primevideo\.com$/.test(location.hostname);
 
     function usable(el, r) {
       if (r.width < 6 || r.height < 6 || el === ring) return false;
@@ -1913,12 +1938,12 @@
     }
 
     function candidates(root) {
-      var vw = W.innerWidth, vh = W.innerHeight, out = [], cache = HS ? new Map() : null;
+      var vw = W.innerWidth, vh = W.innerHeight, out = [], cache = HS || PV ? new Map() : null;
       var els = (root || scope()).querySelectorAll(NSEL);
       for (var i = 0; i < els.length; i++) {
         var el = els[i], r = el.getBoundingClientRect();
         if (r.bottom < -vh * 2 || r.top > vh * 3 || r.right < -vw * 2 || r.left > vw * 3) continue;
-        if (usable(el, r) && (!HS || hsKeep(el, cache))) out.push({ el: el, r: r });
+        if (usable(el, r) && (!HS || hsKeep(el, cache)) && (!PV || pvKeep(el, cache))) out.push({ el: el, r: r });
       }
       return out;
     }
@@ -2057,14 +2082,14 @@
       if (ring && ring.isConnected) return ring;
       if (!ringStyle) {
         ringStyle = addStyle('[' + RING + ']{position:fixed!important;pointer-events:none!important;' +
-          'z-index:2147483646!important;border:3px solid #4fc3f7!important;border-radius:10px!important;' +
-          'box-shadow:0 0 0 3px rgba(4,18,28,.75),0 0 24px 6px rgba(79,195,247,.6)!important;margin:0!important;' +
+          'z-index:2147483646!important;border:4px solid #fff!important;border-radius:10px!important;' +
+          'box-shadow:0 0 0 3px rgba(0,0,0,.8),0 0 22px 6px rgba(255,255,255,.55)!important;margin:0!important;' +
           'padding:0!important;box-sizing:border-box!important;background:transparent!important;' +
           'transition:left .12s ease-out,top .12s ease-out,width .12s ease-out,height .12s ease-out!important}' +
           // The name of a side-menu icon, shown beside the highlight (Hotstar's menu stays narrow).
           '[' + RING + '][data-label]::after{content:attr(data-label);position:absolute;left:calc(100% + 14px);top:50%;' +
           'transform:translateY(-50%);background:rgba(4,18,28,.92);color:#fff;font:600 20px/1.2 sans-serif;' +
-          'padding:8px 14px;border-radius:8px;white-space:nowrap;box-shadow:0 0 0 2px #4fc3f7}');
+          'padding:8px 14px;border-radius:8px;white-space:nowrap;box-shadow:0 0 0 2px #fff}');
       }
       ring = document.createElement('div');
       ring.setAttribute(RING, '');
@@ -2098,6 +2123,7 @@
     function setCur(el, d) {
       cur = el;
       if (HS) { hsSetCur(el, d); return; }
+      if (PV) { pvSetCur(el, d); return; }
       try {
         if (/^(A|BUTTON|SELECT|SUMMARY)$/.test(el.tagName) || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
       } catch (e) {}
@@ -2167,6 +2193,7 @@
 
     function move(d) {
       if (HS) return hsMove(d, false);
+      if (PV) return pvMove(d, false);
       var list = candidates();
       if (lost()) {
         var s = startItem(list);
@@ -2270,9 +2297,149 @@
       setTimeout(function () { hsSlide(el, tries - 1); }, 450);
     }
 
+    // ---- Prime Video: what the highlight may land on, and moving like its TV app
+    // Not: row titles ("See more"), the banner's arrows, the banner's title art (its picture is
+    // the same title). Hidden drop-down menus are skipped like everything faded out.
+    var PV_SKIP = '[data-testid="see-more"],[data-testid="left-arrow"],[data-testid="right-arrow"],' +
+      '[data-testid="title-art"]';
+    var PV_CLICK = 'a[href],button,[role="button"],[role="link"]';
+    var PV_TOP = 'header,[data-testid="pv-navigation-bar"]';
+    var PV_ROW = 'ul[data-testid="card-container-list"],ul[data-testid="scrolling-rotating-carousel"]';
+
+    function pvKeep(el, cache) {
+      if (el.closest(PV_SKIP)) return false;
+      var up = el.parentElement && el.parentElement.closest(PV_CLICK);
+      if (up && up !== document.body) {
+        var ur = up.getBoundingClientRect();
+        if (ur.width * ur.height < W.innerWidth * W.innerHeight * 0.5) return false;
+      }
+      return !hsFaded(el, cache);
+    }
+    function inTop(el) { return PV && !!el && !!el.closest(PV_TOP); }
+    function pvRow(el) { return el.closest(PV_ROW); }
+    // How much of a tile its row and the screen show, side to side.
+    function pvSeen(el, r) {
+      var c = shown(el).c;
+      return Math.max(0, Math.min(r.right, c.right) - Math.max(r.left, c.left)) / Math.max(1, r.width);
+    }
+    // The video player is open (its controls need the mouse).
+    function pvPlayer() {
+      var p = document.querySelector('#dv-web-player,[class*="webPlayerSDKContainer"],[class*="webPlayerContainer"]');
+      if (!p) return false;
+      var r = p.getBoundingClientRect();
+      return r.width * r.height > W.innerWidth * W.innerHeight * 0.5;
+    }
+
+    // ▲ from the top row goes to the bar on top, ▼ from the bar back to the same tile. ◀/▶ stay
+    // in the row and scroll it (the banner turns with its own arrows). ◀ from a row's first tile
+    // and ▲ in the bar open myTv's app switcher, as on other sites.
+    var pvBack = null;
+
+    function pvMove(d, slid) {
+      var root = scope(), list = candidates(root), top = [], main = [];
+      for (var i = 0; i < list.length; i++) (inTop(list[i].el) ? top : main).push(list[i]);
+      if (lost() || (root !== document && !root.contains(cur))) {
+        var s = startItem(main) || startItem(top);
+        if (s) { setCur(s.el, d); return 'moved'; }
+        return scrollOn(d === 'left' ? 'down' : d);
+      }
+      var b;
+      if (inTop(cur)) {
+        if (d === 'down') {
+          var back = pvBack && pvBack.isConnected && !lostEl(pvBack) ? { el: pvBack } : startItem(main);
+          if (back) { setCur(back.el, d); return 'moved'; }
+          return scrollOn('down');
+        }
+        b = pick(top, d);
+        if (b) { setCur(b.el, d); return 'moved'; }
+        if (d === 'right') return 'end';
+        report('nav-edge');
+        return 'edge';
+      }
+      if (d === 'left' || d === 'right') {
+        var row = pvRow(cur), pool = main;
+        if (row) {
+          pool = [];
+          for (var j = 0; j < main.length; j++) if (pvRow(main[j].el) === row) pool.push(main[j]);
+        }
+        b = pick(pool, d);
+        if (b) { setCur(b.el, d); return 'moved'; }
+        // The banner's next title may not be built yet: turn it, then look again.
+        var arrow = row && !slid && pvArrow(row, d);
+        if (arrow) {
+          try { arrow.click(); } catch (e) {}
+          setTimeout(function () { pvMove(d, true); }, 600);
+          return 'slid';
+        }
+        if (d === 'right') return 'end';
+        report('nav-edge');
+        return 'edge';
+      }
+      // ▲/▼: skip the tiles a row has scrolled out of view; the bar on top only from the top row.
+      var vert = [];
+      for (var m = 0; m < main.length; m++) if (pvSeen(main[m].el, main[m].r) >= 0.6) vert.push(main[m]);
+      b = pick(vert, d);
+      if (b) { setCur(b.el, d); return 'moved'; }
+      if (d === 'up' && top.length) {
+        var to = null;
+        for (var k = 0; k < top.length; k++) {
+          if (top[k].el.getAttribute('aria-current') === 'page') { to = top[k]; break; }
+        }
+        if (!to) to = pick(top, 'up') || top[0];
+        pvBack = cur;
+        setCur(to.el, d);
+        return 'moved';
+      }
+      return scrollOn(d);
+    }
+
+    function pvArrow(row, d) {
+      var box = row.closest('[data-testid="top-hero"]') || row.parentElement;
+      var a = box && box.querySelector('[data-testid="' + (d === 'right' ? 'right' : 'left') + '-arrow"]');
+      return a && a.getBoundingClientRect().width > 0 ? a : null;
+    }
+
+    // No hover or focus here: a hover opens an expanded card or a drop-down menu over the page.
+    function pvSetCur(el, d) {
+      var r = el.getBoundingClientRect(), vh = W.innerHeight;
+      if (!inTop(el) && (r.top < vh * 0.14 || r.bottom > vh * 0.92)) {
+        var dy = r.height > vh * 0.7 ? r.top - vh * 0.14 : r.top + r.height / 2 - vh / 2;
+        W.scrollBy({ top: dy, behavior: 'smooth' });
+      }
+      pvReveal(el, 4);
+      follow(900);
+    }
+
+    // A tile cut off by its row's edge: scroll the row, or turn the banner with its arrow.
+    function pvReveal(el, tries) {
+      if (tries <= 0 || cur !== el || !el.isConnected) return;
+      var row = pvRow(el);
+      if (!row) return;
+      var r = el.getBoundingClientRect(), c = shown(el).c;
+      var right = r.right > c.right + 2, left = r.left < c.left - 2;
+      if (!right && !left) return;
+      if (row.scrollWidth > row.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(row).overflowX)) {
+        row.scrollBy({ left: right ? r.right - c.right + 24 : r.left - c.left - 24, behavior: 'smooth' });
+        follow(700);
+        return;
+      }
+      var a = pvArrow(row, right ? 'right' : 'left');
+      if (!a) { nudgeRow(el, right ? 'right' : 'left'); return; }
+      try { a.click(); } catch (e) { return; }
+      follow(700);
+      setTimeout(function () { pvReveal(el, tries - 1); }, 600);
+    }
+
     // While the highlight is in use, mouse hovers (also the one a tap leaves behind) don't reach
     // Hotstar. Not on the player page or in fullscreen, where the player's controls need them.
     var hsQuiet = true;
+    if (PV) {
+      ['mouseover', 'mouseenter', 'mousemove', 'pointerover', 'pointerenter', 'pointermove'].forEach(function (t) {
+        W.addEventListener(t, function (e) {
+          if (hsQuiet && !document.fullscreenElement && !pseudoEl && !pvPlayer()) e.stopImmediatePropagation();
+        }, true);
+      });
+    }
     if (HS) {
       ['mouseover', 'mouseenter', 'mousemove', 'pointerover', 'pointerenter', 'pointermove'].forEach(function (t) {
         W.addEventListener(t, function (e) {
@@ -2296,7 +2463,7 @@
           hsQuiet = cmd !== 'reset';
           if (cmd === 'ok') {
             if (lost()) return move('down');
-            if (HS) {
+            if (HS || PV) {
               var root = scope();
               if (root !== document && !root.contains(cur)) return move('down');
             }

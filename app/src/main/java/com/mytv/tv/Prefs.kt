@@ -18,9 +18,13 @@ class Prefs(context: Context) {
         get() = bool("auto_fullscreen", true)
         set(v) = putBool("auto_fullscreen", v)
 
-    var preferHd: Boolean
-        get() = bool("prefer_hd", true)
-        set(v) = putBool("prefer_hd", v)
+    /**
+     * Steering players to 1080p (YouTube's quality, other players' starting level and cap).
+     * Off since 0.2.6 and no longer in Settings: sites pick their own quality, up to 4K on
+     * YouTube. A value stored by an older version is ignored.
+     */
+    val preferHd: Boolean
+        get() = false
 
     var avoidAv1: Boolean
         get() = bool("avoid_av1", true)
