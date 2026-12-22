@@ -1353,6 +1353,7 @@ class MainActivity : Activity(), CursorView.Host {
             val site = Domains.registrable(host)
             items += (if (prefs.isPaused(host)) "Resume blocking on $site" else "Pause blocking on $site") to { toggleSitePause() }
         }
+        items += "DRM check (on this site)" to { showDrmCheck() }
         items += "Auto fullscreen video: ${onOff(prefs.autoFullscreen)}" to {
             prefs.autoFullscreen = !prefs.autoFullscreen
             webView.reload()
@@ -1466,14 +1467,37 @@ class MainActivity : Activity(), CursorView.Host {
             append("Fullscreen on this page: $fullscreenApi\n")
             append("\nDRM (copy protection used by Prime, JioHotstar, SonyLIV)\n")
             append(try { DrmCheck.device() } catch (e: Exception) { "TV check failed: ${e.message}\n" })
+            append("What web pages get: Settings → DRM check, on a streaming site\n")
         }
-        val site = pageHost.ifEmpty { "the home page" }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("About myTv")
-            .setMessage("$text\nWeb pages in myTv (checked on $site): checking…")
+            .setMessage(text)
             .setPositiveButton("OK", null)
             .show()
-        // The web side is asked inside the open page, the way a streaming site asks.
+    }
+
+    /**
+     * Short DRM screen for the open site: what web pages are given first (the part that decides
+     * whether Prime/JioHotstar/SonyLIV can play), then what the TV itself has.
+     */
+    private fun showDrmCheck() {
+        val tv = try { DrmCheck.device() } catch (e: Exception) { "TV check failed: ${e.message}\n" }
+        if (pageHost.isEmpty()) {
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("DRM check")
+                .setMessage("Run this on a streaming site: open JioHotstar (or Prime Video, SonyLIV), then ⚙ Settings → DRM check.\n\nThe TV itself:\n$tv")
+                .setPositiveButton("Open JioHotstar") { _, _ -> Platforms.all.firstOrNull { it.id == "hs" }?.let { openPlatform(it) } }
+                .setNegativeButton("Close", null)
+                .show()
+            return
+        }
+        val site = Domains.registrable(pageHost)
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("DRM check on $site")
+            .setMessage("Asking the page… (a few seconds)\n\nThe TV itself:\n$tv")
+            .setPositiveButton("OK", null)
+            .show()
+        // Asked inside the open page, the way a streaming site asks.
         webView.evaluateJavascript(DrmCheck.PROBE_JS, null)
         val started = SystemClock.uptimeMillis()
         fun poll() {
@@ -1481,11 +1505,10 @@ class MainActivity : Activity(), CursorView.Host {
                 val s = try { org.json.JSONArray("[$res]").optString(0) } catch (_: Exception) { "" }
                 val finished = s.startsWith("D:")
                 val timedOut = SystemClock.uptimeMillis() - started > 10_000
-                val lines = s.drop(2).ifBlank { "no answer from the page" }
                 if (finished || timedOut) {
-                    if (dialog.isShowing) {
-                        dialog.setMessage("$text\nWeb pages in myTv (checked on $site):\n$lines" + (if (finished) "" else "\n(no answer after 10 s)"))
-                    }
+                    val lines = s.drop(2).ifBlank { "no answer from the page" }
+                    val note = if (finished) "" else "\n(no answer after 10 s)"
+                    if (dialog.isShowing) dialog.setMessage("Web pages in myTv:\n$lines$note\n\nThe TV itself:\n$tv")
                 } else {
                     ui.postDelayed({ poll() }, 400)
                 }

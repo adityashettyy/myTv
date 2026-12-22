@@ -2,6 +2,9 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.2
+- New Settings → DRM check: a short screen for the open site, with what web pages are given at the top (the About screen cut it off).
+
 ## 0.2.1
 - Updating is one press: the Apps menu shows a green "⬆ Update to …" button when a newer myTv exists, or "⬆ Check for updates".
 - The app list is now YouTube, Prime Video, JioHotstar and SonyLIV. Other sites still open through "Website or search".
