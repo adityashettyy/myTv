@@ -2,6 +2,9 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.3
+- Prime Video, JioHotstar and SonyLIV: when a site asks for a DRM level the TV's browser engine can't give, myTv asks again at the basic level it can give. This should let protected shows start instead of spinning. Picture may be below 1080p; a short notice says so. YouTube is unchanged.
+
 ## 0.2.2
 - New Settings → DRM check: a short screen for the open site, with what web pages are given at the top (the About screen cut it off).
 

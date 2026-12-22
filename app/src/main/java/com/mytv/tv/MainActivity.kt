@@ -899,6 +899,8 @@ class MainActivity : Activity(), CursorView.Host {
                 offerPendingUpdate()
             }
             "want-fs" -> if (!inVideoMode()) fullscreenWithGesture()
+            // The page's DRM request only worked at Widevine's basic level (page script retry).
+            "drm-basic" -> toast("Playing with basic copy protection: picture may be below 1080p")
             "edit-ce" -> showWebKeyboard()
         }
     }

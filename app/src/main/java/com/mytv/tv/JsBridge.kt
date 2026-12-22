@@ -41,6 +41,8 @@ class JsBridge(
         o.put("vw", 1920 * 100 / prefs.pageZoom.coerceIn(100, 200))
 
         val top = activity.pageHost
+        // Widevine level retry (page script): Prime Video, JioHotstar and SonyLIV only, never YouTube.
+        o.put("drmFix", !yt && (isDrmSite(Platforms.forUrl(u)) || isDrmSite(Platforms.forUrl("https://$top/"))))
         val blocking = prefs.adblock && host.isNotEmpty() && !prefs.isPaused(host) && !prefs.isPaused(top)
         o.put("yt", yt)
         o.put("ytAds", blocking && yt)
@@ -65,6 +67,8 @@ class JsBridge(
         }
         return o.toString()
     }
+
+    private fun isDrmSite(p: Platforms.Platform?) = p != null && p.id in DRM_SITES
 
     @JavascriptInterface
     fun generic(url: String?, keysJson: String?): String {
@@ -91,5 +95,10 @@ class JsBridge(
         val j = json ?: return
         if (j.length > 20_000) return
         activity.runOnUiThread { activity.onEditRequest(j) }
+    }
+
+    companion object {
+        /** Sites that get the Widevine level retry: Prime Video, JioHotstar, SonyLIV. */
+        val DRM_SITES = setOf("pv", "hs", "sl")
     }
 }

@@ -160,6 +160,74 @@
     } catch (e) {}
   }
 
+  // ------------------------------------------------------------ DRM level retry
+  // Only on Prime Video, JioHotstar and SonyLIV (the app decides: cfg.drmFix); never on YouTube.
+  // Android's WebView gives web pages Widevine only at its basic level (SW_SECURE_CRYPTO), even on
+  // TVs with hardware (L1) Widevine. Sites that think they're on desktop Chrome ask for a higher
+  // level, get "not supported" and wait forever. When a Widevine request fails, ask again for the
+  // same thing at the basic level; if that fails too, also accept a temporary session. The site
+  // still gets a normal answer and its licence server decides what to send.
+  if (cfg.drmFix) {
+    var WV = /widevine/i;
+    var copy = function (o) { var r = {}; for (var k in o) r[k] = o[k]; return r; };
+    var basic = function (caps) {
+      return Array.isArray(caps) ? caps.map(function (c) {
+        var d = copy(c); if (d.robustness) d.robustness = 'SW_SECURE_CRYPTO'; return d;
+      }) : caps;
+    };
+    var relaxed = function (configs, loose) {
+      return configs.map(function (c) {
+        var d = copy(c);
+        d.videoCapabilities = basic(c.videoCapabilities);
+        d.audioCapabilities = basic(c.audioCapabilities);
+        if (loose) {
+          if (d.persistentState === 'required') d.persistentState = 'optional';
+          if (d.distinctiveIdentifier === 'required') d.distinctiveIdentifier = 'optional';
+          if (d.sessionTypes) d.sessionTypes = ['temporary'];
+        }
+        return d;
+      });
+    };
+    var saidOnce = false;
+    var said = function () { if (!saidOnce) { saidOnce = true; report('drm-basic'); } };
+    try {
+      var NP2 = Navigator.prototype;
+      var origAccess = NP2.requestMediaKeySystemAccess;
+      if (origAccess) {
+        NP2.requestMediaKeySystemAccess = function requestMediaKeySystemAccess(ks, configs) {
+          var nav = this;
+          var p = origAccess.call(nav, ks, configs);
+          if (!WV.test(String(ks)) || !Array.isArray(configs)) return p;
+          return p.catch(function (err) {
+            return origAccess.call(nav, ks, relaxed(configs, false))
+              .catch(function () { return origAccess.call(nav, ks, relaxed(configs, true)); })
+              .then(function (a) { said(); return a; }, function () { throw err; });
+          });
+        };
+      }
+    } catch (e) {}
+    // Newer players ask through MediaCapabilities, with the DRM inside keySystemConfiguration.
+    try {
+      var mc2 = navigator.mediaCapabilities;
+      if (mc2 && mc2.decodingInfo) {
+        var origInfo = mc2.decodingInfo.bind(mc2);
+        mc2.decodingInfo = function (c) {
+          var p = origInfo(c);
+          var ksc = c && c.keySystemConfiguration;
+          if (!ksc || !WV.test(String(ksc.keySystem))) return p;
+          return p.then(function (r) {
+            if (r && r.supported) return r;
+            var c2 = copy(c), k2 = copy(ksc);
+            if (k2.video) { k2.video = copy(k2.video); if (k2.video.robustness) k2.video.robustness = 'SW_SECURE_CRYPTO'; }
+            if (k2.audio) { k2.audio = copy(k2.audio); if (k2.audio.robustness) k2.audio.robustness = 'SW_SECURE_CRYPTO'; }
+            c2.keySystemConfiguration = k2;
+            return origInfo(c2).then(function (r2) { if (r2 && r2.supported) { said(); return r2; } return r; }, function () { return r; });
+          });
+        };
+      }
+    } catch (e) {}
+  }
+
   // ------------------------------------------------------------- 2. scriptlets
   var S = {};
 
