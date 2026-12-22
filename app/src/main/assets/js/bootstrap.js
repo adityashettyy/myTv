@@ -1626,12 +1626,36 @@
   // and previews. The app calls window[BRIDGE + '_nav']('up' | 'down' | 'left' | 'right' | 'ok').
   if (isTop && cfg.nav === 'focus') tvNav();
 
+  // JioHotstar: a closed pop-up can stay in the page, faded out, with an invisible cover that
+  // takes every tap. While it stays faded, taps go through it; once it shows again, they don't.
+  if (isTop && /(^|\.)hotstar\.com$/.test(location.hostname)) {
+    (function () {
+      var GONE = ATTR + '-gone', since = 0;
+      addStyle('[' + GONE + ']{pointer-events:none!important}');
+      setInterval(function () {
+        var o = document.querySelector('[data-testid="modalOverlay"]'), top = null;
+        for (var a = o; a && a !== document.body; a = a.parentElement) {
+          if (parseFloat(getComputedStyle(a).opacity) < 0.05) top = a;
+        }
+        var marked = document.querySelectorAll('[' + GONE + ']');
+        for (var i = 0; i < marked.length; i++) if (marked[i] !== top) marked[i].removeAttribute(GONE);
+        if (!top) { since = 0; return; }
+        if (!since) since = Date.now();
+        if (Date.now() - since > 1200) top.setAttribute(GONE, '');
+      }, 600);
+    })();
+  }
+
   function tvNav() {
     var SEL = 'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],' +
       '[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="switch"],[role="gridcell"],' +
       '[tabindex]:not([tabindex="-1"]),[onclick]';
     var RING = ATTR + '-ring';
     var cur = null, ring = null, ringStyle = null;
+    // JioHotstar gets its own rules (hs* below): its poster tiles aren't links, a hover opens its
+    // side menu and preview cards over the page, and its rows are carousels that slide.
+    var HS = /(^|\.)hotstar\.com$/.test(location.hostname);
+    var NSEL = HS ? SEL + ',[data-testid="action"]' : SEL;
 
     function usable(el, r) {
       if (r.width < 6 || r.height < 6 || el === ring) return false;
@@ -1647,18 +1671,81 @@
         var r = ds[i].getBoundingClientRect();
         if (r.width > 40 && r.height > 40 && getComputedStyle(ds[i]).visibility !== 'hidden') return ds[i];
       }
-      return document;
+      return HS ? hsModal() || document : document;
     }
 
-    function candidates() {
-      var vw = W.innerWidth, vh = W.innerHeight, out = [];
-      var els = scope().querySelectorAll(SEL);
+    function candidates(root) {
+      var vw = W.innerWidth, vh = W.innerHeight, out = [], cache = HS ? new Map() : null;
+      var els = (root || scope()).querySelectorAll(NSEL);
       for (var i = 0; i < els.length; i++) {
         var el = els[i], r = el.getBoundingClientRect();
         if (r.bottom < -vh * 2 || r.top > vh * 3 || r.right < -vw * 2 || r.left > vw * 3) continue;
-        if (usable(el, r)) out.push({ el: el, r: r });
+        if (usable(el, r) && (!HS || hsKeep(el, cache))) out.push({ el: el, r: r });
       }
       return out;
+    }
+
+    // ---- JioHotstar: what the highlight may land on
+    // Not: row titles and "View All", carousel arrows and dots, the preview card a hover opens.
+    var HS_SKIP = '[data-testid="tray-header-composite-wrapper"],[data-name="tray-header-expand-cta"],' +
+      '[data-testid="tray-horizontal-card-hover"],[data-testid="card-hover-container"],' +
+      '.swiper-button-prev,.swiper-button-next,[data-testid="carousel-indicator"]';
+    var HS_CLICK = 'a[href],button,[role="button"],[role="link"],[data-testid="action"]';
+    var HS_SIDE = '[data-testid="sideNav"]';
+
+    function hsKeep(el, cache) {
+      if (el.closest(HS_SKIP) || el.querySelector('[data-testid="tray-header-composite-wrapper"]')) return false;
+      // A tile's wrapper, its link and the button inside are one item: keep the outermost.
+      var up = el.parentElement && el.parentElement.closest(HS_CLICK);
+      if (up && up !== document.body) {
+        var ur = up.getBoundingClientRect();
+        if (ur.width * ur.height < W.innerWidth * W.innerHeight * 0.5) return false;
+      }
+      return !hsFaded(el, cache);
+    }
+
+    // Player controls and pop-ups that are hidden by fading out a parent.
+    function hsFaded(el, cache) {
+      for (var a = el, i = 0; a && a !== document.body && i < 15; a = a.parentElement, i++) {
+        var o = cache.get(a);
+        if (o === undefined) { o = parseFloat(getComputedStyle(a).opacity); cache.set(a, o); }
+        if (o < 0.1) return true;
+      }
+      return false;
+    }
+
+    // Hotstar's pop-ups (a title's details, sign-in) have no dialog role: find their box, or the
+    // box around their close button.
+    // A closed pop-up stays in the page, faded out: that one doesn't count.
+    function hsModal() {
+      var cache = new Map();
+      var mc = document.querySelectorAll('[data-testid="modalContent"]');
+      for (var j = mc.length - 1; j >= 0; j--) {
+        var cr = mc[j].getBoundingClientRect();
+        if (cr.width > 200 && cr.height > 150 && getComputedStyle(mc[j]).visibility !== 'hidden' &&
+          !hsFaded(mc[j], cache)) return mc[j];
+      }
+      var cb = document.querySelectorAll('[data-testid="modal-close-button"],[data-testid="closeButton"]');
+      for (var i = cb.length - 1; i >= 0; i--) {
+        var br = cb[i].getBoundingClientRect();
+        if (br.width < 4 || getComputedStyle(cb[i]).visibility === 'hidden' || hsFaded(cb[i], cache)) continue;
+        for (var m = cb[i].parentElement; m && m !== document.body; m = m.parentElement) {
+          var mr = m.getBoundingClientRect();
+          if (mr.width > 360 && mr.height > 200) return m;
+        }
+      }
+      return null;
+    }
+
+    function inSide(el) { return HS && !!el && !!el.closest(HS_SIDE); }
+    function rowOf(el) { return el.closest('.swiper-container,.swiper'); }
+
+    // How much of a tile its row shows (rows clip the tiles that slid out).
+    function rowShown(el, r) {
+      var row = rowOf(el);
+      if (!row) return 1;
+      var c = row.getBoundingClientRect();
+      return Math.max(0, Math.min(r.right, c.right) - Math.max(r.left, c.left)) / Math.max(1, r.width);
     }
 
     // At least half of it on screen (big banners are often cut off at the bottom).
@@ -1735,7 +1822,11 @@
           'z-index:2147483646!important;border:3px solid #4fc3f7!important;border-radius:10px!important;' +
           'box-shadow:0 0 0 3px rgba(4,18,28,.75),0 0 24px 6px rgba(79,195,247,.6)!important;margin:0!important;' +
           'padding:0!important;box-sizing:border-box!important;background:transparent!important;' +
-          'transition:left .12s ease-out,top .12s ease-out,width .12s ease-out,height .12s ease-out!important}');
+          'transition:left .12s ease-out,top .12s ease-out,width .12s ease-out,height .12s ease-out!important}' +
+          // The name of a side-menu icon, shown beside the highlight (Hotstar's menu stays narrow).
+          '[' + RING + '][data-label]::after{content:attr(data-label);position:absolute;left:calc(100% + 14px);top:50%;' +
+          'transform:translateY(-50%);background:rgba(4,18,28,.92);color:#fff;font:600 20px/1.2 sans-serif;' +
+          'padding:8px 14px;border-radius:8px;white-space:nowrap;box-shadow:0 0 0 2px #4fc3f7}');
       }
       ring = document.createElement('div');
       ring.setAttribute(RING, '');
@@ -1750,6 +1841,9 @@
       ensureRing();
       if (hide) { ring.style.display = 'none'; return; }
       var r = cur.getBoundingClientRect();
+      var label = inSide(cur) ? hsLabel(cur) : '';
+      if (label) ring.setAttribute('data-label', label);
+      else ring.removeAttribute('data-label');
       ring.style.display = 'block';
       ring.style.left = (r.left - 5) + 'px';
       ring.style.top = (r.top - 5) + 'px';
@@ -1765,6 +1859,7 @@
 
     function setCur(el, d) {
       cur = el;
+      if (HS) { hsSetCur(el, d); return; }
       try {
         if (/^(A|BUTTON|SELECT|SUMMARY)$/.test(el.tagName) || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
       } catch (e) {}
@@ -1813,14 +1908,8 @@
       return r.bottom <= 0 || r.top >= W.innerHeight || r.right <= 0 || r.left >= W.innerWidth || r.width < 2;
     }
 
-    function move(d) {
-      var list = candidates();
-      if (lost()) {
-        var s = startItem(list);
-        if (s) { setCur(s.el, d); return 'moved'; }
-        W.scrollBy({ top: (d === 'up' ? -1 : 1) * W.innerHeight * 0.6, behavior: 'smooth' });
-        return 'scrolled';
-      }
+    // The nearest item from the highlighted one in that direction, or null.
+    function pick(list, d) {
       var a = cur.getBoundingClientRect(), best = null, bestS = Infinity;
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
@@ -1828,18 +1917,151 @@
         var sc = score(a, c.r, d);
         if (sc >= 0 && sc < bestS) { best = c; bestS = sc; }
       }
-      if (best) { setCur(best.el, d); return 'moved'; }
+      return best;
+    }
+
+    function scrollOn(d) {
       if (d === 'left' || (d === 'up' && W.scrollY <= 2)) { report('nav-edge'); return 'edge'; }
       W.scrollBy({ top: (d === 'up' ? -1 : 1) * W.innerHeight * 0.6, behavior: 'smooth' });
       setTimeout(function () { follow(600); }, 50);
       return 'scrolled';
     }
 
+    function move(d) {
+      if (HS) return hsMove(d, false);
+      var list = candidates();
+      if (lost()) {
+        var s = startItem(list);
+        if (s) { setCur(s.el, d); return 'moved'; }
+        W.scrollBy({ top: (d === 'up' ? -1 : 1) * W.innerHeight * 0.6, behavior: 'smooth' });
+        return 'scrolled';
+      }
+      var best = pick(list, d);
+      if (best) { setCur(best.el, d); return 'moved'; }
+      return scrollOn(d);
+    }
+
+    // ---- JioHotstar: moving like its TV app
+    // ◀ from a row's first tile goes to the side menu, ▶ from the menu back to that tile, ▲/▼ in the
+    // menu stay in it. Rows slide with the site's own carousel, never by scrolling the row.
+    var hsBack = null;
+
+    function hsMove(d, slid) {
+      var root = scope(), list = candidates(root), side = [], main = [];
+      for (var i = 0; i < list.length; i++) (inSide(list[i].el) ? side : main).push(list[i]);
+      // A pop-up opened over the highlighted tile: start again inside it.
+      if (lost() || (root !== document && !root.contains(cur))) {
+        var s = startItem(main) || startItem(side);
+        if (s) { setCur(s.el, d); return 'moved'; }
+        return scrollOn(d === 'left' ? 'down' : d);
+      }
+      var b;
+      if (inSide(cur)) {
+        if (d === 'left') { report('nav-edge'); return 'edge'; }
+        if (d === 'right') {
+          var back = hsBack && hsBack.isConnected && !lostEl(hsBack) ? { el: hsBack } : startItem(main);
+          if (back) { setCur(back.el, d); return 'moved'; }
+          return 'end';
+        }
+        b = pick(side, d);
+        if (b) { setCur(b.el, d); return 'moved'; }
+        if (d === 'up') { report('nav-edge'); return 'edge'; }
+        return 'end';
+      }
+      if (d === 'left' || d === 'right') {
+        var row = rowOf(cur), pool = main;
+        if (row) {
+          pool = [];
+          for (var j = 0; j < main.length; j++) if (rowOf(main[j].el) === row) pool.push(main[j]);
+        }
+        b = pick(pool, d);
+        if (b) { setCur(b.el, d); return 'moved'; }
+        // The row's next tiles aren't built yet: slide it, then look again.
+        var sw = row && row.swiper;
+        if (sw && !slid && !(d === 'right' ? sw.isEnd : sw.isBeginning)) {
+          try { if (d === 'right') sw.slideNext(); else sw.slidePrev(); } catch (e) {}
+          setTimeout(function () { hsMove(d, true); }, 450);
+          return 'slid';
+        }
+        if (d === 'right') return 'end';
+        var to = null;
+        for (var k = 0; k < side.length; k++) {
+          if (side[k].el.querySelector('[aria-selected="true"]')) { to = side[k]; break; }
+        }
+        if (!to) to = pick(side, 'left');
+        if (to) { hsBack = cur; setCur(to.el, d); return 'moved'; }
+        report('nav-edge');
+        return 'edge';
+      }
+      // ▲/▼: skip the tiles a row has slid out of view.
+      var vert = [];
+      for (var m = 0; m < main.length; m++) if (rowShown(main[m].el, main[m].r) >= 0.6) vert.push(main[m]);
+      b = pick(vert, d);
+      if (b) { setCur(b.el, d); return 'moved'; }
+      return scrollOn(d);
+    }
+
+    function lostEl(el) {
+      var r = el.getBoundingClientRect();
+      return r.bottom <= 0 || r.top >= W.innerHeight || r.right <= 0 || r.left >= W.innerWidth || r.width < 2;
+    }
+
+    // No hover here: it would open the side menu and a preview card over the page.
+    function hsSetCur(el, d) {
+      var r = el.getBoundingClientRect(), vh = W.innerHeight;
+      if (!inSide(el) && (r.top < vh * 0.12 || r.bottom > vh * 0.9)) {
+        var dy = r.height > vh * 0.7 ? r.top - vh * 0.1 : r.top + r.height / 2 - vh / 2;
+        W.scrollBy({ top: dy, behavior: 'smooth' });
+      }
+      hsSlide(el, 4);
+      follow(900);
+    }
+
+    // A tile cut off by its row's edge: slide the row (Swiper's own API, else its arrow button).
+    function hsSlide(el, tries) {
+      var row = rowOf(el);
+      if (!row || tries <= 0 || cur !== el || !el.isConnected) return;
+      var r = el.getBoundingClientRect(), c = row.getBoundingClientRect();
+      var right = r.right > c.right + 2, left = r.left < c.left - 2;
+      if (!right && !left) return;
+      var sw = row.swiper;
+      if (!sw) { nudgeRow(el, right ? 'right' : 'left'); return; }
+      if (right ? sw.isEnd : sw.isBeginning) return;
+      try { if (right) sw.slideNext(); else sw.slidePrev(); } catch (e) { return; }
+      follow(600);
+      setTimeout(function () { hsSlide(el, tries - 1); }, 450);
+    }
+
+    // While the highlight is in use, mouse hovers (also the one a tap leaves behind) don't reach
+    // Hotstar. Not on the player page or in fullscreen, where the player's controls need them.
+    var hsQuiet = true;
+    if (HS) {
+      ['mouseover', 'mouseenter', 'mousemove', 'pointerover', 'pointerenter', 'pointermove'].forEach(function (t) {
+        W.addEventListener(t, function (e) {
+          if (hsQuiet && !document.fullscreenElement && !pseudoEl && !/\/watch\b/.test(location.pathname)) {
+            e.stopImmediatePropagation();
+          }
+        }, true);
+      });
+    }
+
+    function hsLabel(el) {
+      var l = el.getAttribute('aria-label') || '';
+      if (!l) { var n = el.querySelector('[aria-label]'); if (n) l = n.getAttribute('aria-label') || ''; }
+      return l.slice(0, 40);
+    }
+
     try {
       Object.defineProperty(W, BRIDGE + '_nav', {
         value: function (cmd) {
+          // 'reset' = the site switched to the pointer: let hovers through again.
+          hsQuiet = cmd !== 'reset';
           if (cmd === 'ok') {
             if (lost()) return move('down');
+            if (HS) {
+              var root = scope();
+              if (root !== document && !root.contains(cur)) return move('down');
+            }
             report('tap:' + point(cur));
             return 'tap';
           }

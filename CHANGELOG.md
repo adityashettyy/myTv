@@ -2,6 +2,12 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.4
+- JioHotstar: the remote's highlight now works like a TV app. It reaches every poster (it skipped the movie posters before) and no longer stops on row titles, hidden arrows, empty boxes or player controls you can't see.
+- JioHotstar: the side menu and preview cards no longer pop open over the page as the highlight moves. ◀ from a row's first tile goes to the side menu (its name shows beside the highlight), ▶ goes back to the same tile.
+- JioHotstar: rows slide along as you move right or left, and a title's details pop-up keeps the highlight inside it until you close it with Back.
+- Other sites and YouTube are unchanged.
+
 ## 0.2.3
 - Prime Video, JioHotstar and SonyLIV: when a site asks for a DRM level the TV's browser engine can't give, myTv asks again at the basic level it can give. This should let protected shows start instead of spinning. Picture may be below 1080p; a short notice says so. YouTube is unchanged.
 
