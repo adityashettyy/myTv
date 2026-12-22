@@ -102,6 +102,8 @@ class MainActivity : Activity(), CursorView.Host {
     private var updateDialog: AlertDialog? = null
     private val ui = Handler(Looper.getMainLooper())
     private var resumed = false
+    // Page inspection from a PC (Chrome DevTools over adb). Not stored: off whenever myTv starts.
+    private var webDebug = false
     private var pageGoneAt = 0L                   // when the page engine last stopped
     private var reopenOnResume: String? = null    // page to load once myTv is in front again
 
@@ -1382,6 +1384,14 @@ class MainActivity : Activity(), CursorView.Host {
         }
         items += "DRM check (on this site)" to { showDrmCheck() }
         items += "Playback log (Prime, JioHotstar, SonyLIV)" to { showPlaybackLog() }
+        items += "Allow debugging from PC: ${onOff(webDebug)}" to {
+            webDebug = !webDebug
+            WebView.setWebContentsDebuggingEnabled(webDebug)
+            toast(
+                if (webDebug) "A PC with Android's debugging tool can now inspect pages. Off again when myTv restarts."
+                else "Debugging from PC is off",
+            )
+        }
         items += "JioHotstar copy protection: ${if (prefs.hotstarDrm == "laptop") "laptop-like" else "basic (TV's real level)"}" to {
             prefs.hotstarDrm = if (prefs.hotstarDrm == "laptop") "basic" else "laptop"
             toast(if (prefs.hotstarDrm == "laptop") "JioHotstar: reports a laptop's level" else "JioHotstar: reports the TV's real level")

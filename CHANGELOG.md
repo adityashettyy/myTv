@@ -2,6 +2,10 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.7
+- New Settings → "Allow debugging from PC": lets a PC on the same Wi-Fi inspect myTv's pages with Android's debugging tool, to see why a JioHotstar show won't start. Off whenever myTv starts; the TV's own Developer options must also allow debugging.
+- Playback log now also notes the site's own errors (script errors, its player's error codes) and every refused request with the start of the server's answer, and keeps more lines.
+
 ## 0.2.6
 - JioHotstar: before asking for a show's licence, Hotstar's player checks whether the screen is copy-protected (HDCP) and stopped without a word when this TV's browser engine said no. The TV's own built-in screen has no cable to protect, so myTv now gives the answer a laptop's browser gives. This was where shows spun after the ad. Other sites are unchanged.
 - "Prefer 1080p" is gone from Settings and switched off: YouTube and the other sites pick their own quality again, so YouTube offers its higher qualities (up to 4K) where the video has them.

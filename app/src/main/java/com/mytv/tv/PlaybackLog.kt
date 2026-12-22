@@ -11,7 +11,7 @@ import java.util.Locale
  * Kept in memory only, the last [MAX] lines, shown in Settings → Playback log.
  */
 object PlaybackLog {
-    private const val MAX = 150
+    private const val MAX = 400
     private val lines = ArrayDeque<String>()
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
 

@@ -341,17 +341,51 @@
       if (e.target instanceof HTMLVideoElement) once('wait' + (e.target.currentSrc || '').slice(0, 80), 'video waiting for data');
     }, true);
 
+    // The page's own errors: script errors, promise failures nobody handled, and what the site's
+    // player writes to its error console (its error codes show up there).
+    var what = function (x) {
+      try {
+        if (x == null) return String(x);
+        if (typeof x !== 'object') return String(x);
+        if (x instanceof Error) return x.name + ': ' + x.message;
+        var o = {};
+        ['code', 'category', 'severity', 'name', 'message', 'errorCode', 'error_code', 'status', 'reason'].forEach(function (k) {
+          if (x[k] != null && typeof x[k] !== 'object') o[k] = x[k];
+        });
+        if (x.data != null) o.data = x.data;
+        return JSONstringify(Object.keys(o).length ? o : x).slice(0, 200);
+      } catch (e) { return Object.prototype.toString.call(x); }
+    };
+    W.addEventListener('error', function (e) {
+      if (e && e.message && !(e.target instanceof Element)) {
+        plog('script error: ' + String(e.message).slice(0, 140) + (e.filename ? ' @' + short(e.filename) + ':' + e.lineno : ''));
+      }
+    });
+    W.addEventListener('unhandledrejection', function (e) { plog('failed, not handled: ' + what(e && e.reason)); });
+    try {
+      var oErr = console.error;
+      console.error = function () {
+        try { plog('console error: ' + Array.prototype.map.call(arguments, what).join(' ').slice(0, 220)); } catch (e) {}
+        return oErr.apply(this, arguments);
+      };
+    } catch (e) {}
+
     // Requests: licences (binary POSTs), the play request, and failed stream requests.
     var INTEREST = /licen|widevine|drm|playback|\/play\/|\.mpd|\.m3u8|manifest/i;
     var isBin = function (b) { return !!b && (b instanceof ArrayBuffer || ArrayBuffer.isView(b)); };
-    var note = function (method, url, body, status) {
+    var note = function (method, url, body, status, answer) {
       var u = String(url || '');
       var dp = /[?&]drm_parameters=([^&]*)/.exec(u);
       var lic = method === 'POST' && isBin(body);
-      if (!(lic || dp || INTEREST.test(u) && (status === 0 || status >= 400))) return;
+      // Any refused request (4xx/5xx) counts too, with the start of the server's answer.
+      if (!(lic || dp || status >= 400 || INTEREST.test(u) && status === 0)) return;
       var line = (lic ? 'licence ' : '') + method + ' ' + short(u) + ' -> ' + (status === 0 ? 'network error' : status);
       if (dp) {
         try { line += ', level asked ' + JSONstringify(JSONparse(decodeURIComponent(dp[1])).widevine_security_level); } catch (e) {}
+      }
+      if (status >= 400 && answer) {
+        answer(function (t) { plog(line + (t ? ' | ' + String(t).replace(/\s+/g, ' ').slice(0, 160) : '')); });
+        return;
       }
       plog(line);
     };
@@ -363,7 +397,13 @@
           var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
           var body = init && init.body;
           var p = of.apply(this, arguments);
-          try { p.then(function (r) { note(method, url, body, r.status); }, function () { note(method, url, body, 0); }); } catch (e) {}
+          try {
+            p.then(function (r) {
+              note(method, url, body, r.status, function (cb) {
+                try { r.clone().text().then(cb, function () { cb(''); }); } catch (e) { cb(''); }
+              });
+            }, function () { note(method, url, body, 0); });
+          } catch (e) {}
           return p;
         };
       }
@@ -371,7 +411,15 @@
       XP.open = function (m, u) { this.__mtv = [String(m).toUpperCase(), u]; return oOpen.apply(this, arguments); };
       XP.send = function (b) {
         var x = this, mu = x.__mtv;
-        if (mu) try { x.addEventListener('loadend', function () { note(mu[0], mu[1], b, x.status); }); } catch (e) {}
+        if (mu) try {
+          x.addEventListener('loadend', function () {
+            note(mu[0], mu[1], b, x.status, function (cb) {
+              var t = '';
+              try { if (!x.responseType || x.responseType === 'text') t = x.responseText; else if (x.responseType === 'json') t = JSONstringify(x.response); } catch (e) {}
+              cb(t);
+            });
+          });
+        } catch (e) {}
         return oSend.apply(this, arguments);
       };
     } catch (e) {}
