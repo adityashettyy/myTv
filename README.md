@@ -12,7 +12,8 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
 
 ## What it does
 - **Ad blocking like uBlock Origin / Adblock Plus**: it downloads and applies EasyList and the uBlock Origin
-  lists (Ads, Quick fixes, Unbreak) and refreshes them every 12 hours. That covers network blocking,
+  lists (Ads, Quick fixes, Unbreak). The lists refresh every 10 days; the small Quick fixes list, which carries
+  the fast-moving YouTube fixes, refreshes daily. That covers network blocking,
   element hiding, and uBO scriptlets, including the current YouTube rules (player-request editing,
   JSON pruning, fetch/XHR response rewriting).
 - **YouTube ad skipper** as a backstop: mutes any ad that slips through, skips to its end, clicks Skip and
@@ -23,7 +24,9 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
 - **Desktop Chrome mode**: OTT sites serve the same player you get on a laptop.
 - **TV controls**: the D-pad moves a mouse pointer, OK clicks, pushing against a screen edge scrolls.
   During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
-- **App switcher**: ☰ Menu, holding Back, or the small "☰ Apps" button opens a switcher with the streaming
+- **Self-update**: once a month myTv checks this repo's latest release and, if there is a newer version, shows
+  its notes and asks before downloading and installing it (☰ → Settings → *Check for updates* any time).
+- **App switcher**: ☰ Menu, holding Back, or the small top-left "☰ Apps" button opens a switcher with the streaming
   sites (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
   pause and settings are there too.
 - **Typing**: picking a text field on a web page opens a text box that the TV keyboard and the phone remote
@@ -60,8 +63,9 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The workflow runs the unit tests, builds the release APK, signs it with the release key and attaches
-`myTv-<version>.apk` to a new GitHub release. Every push to `main` also gets a test build.
+Add a `## <version>` section to `CHANGELOG.md` first: it becomes the release notes, which the app shows in
+its update prompt. The workflow runs the unit tests, builds the release APK, signs it with the release key and
+attaches `myTv-<version>.apk` and `myTv.apk` to a new GitHub release. Every push to `main` also gets a test build.
 
 The release key is kept only in these repository secrets: `MYTV_KEYSTORE_B64` (the PKCS#12 key file, base64),
 `MYTV_KEYSTORE_PASSWORD` and `MYTV_KEY_ALIAS`. Keep an offline backup of the key file and its password: Android

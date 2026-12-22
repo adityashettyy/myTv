@@ -12,12 +12,13 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * Downloads, caches and compiles filter lists. The same lists Adblock Plus / uBlock Origin use,
- * refreshed every 12 hours, so fixes the list maintainers ship (e.g. for YouTube) reach the TV too.
+ * Downloads, caches and compiles filter lists. The same lists Adblock Plus / uBlock Origin use.
+ * The big lists refresh every 10 days; uBlock's small "quick fixes" list, which carries the
+ * fast-moving YouTube fixes, refreshes daily.
  */
 class FilterManager(private val context: Context, private val prefs: Prefs) {
 
-    data class FilterList(val id: String, val name: String, val url: String)
+    data class FilterList(val id: String, val name: String, val url: String, val intervalMs: Long = LONG_INTERVAL_MS)
 
     @Volatile
     var engine: FilterEngine = FilterEngine.EMPTY
@@ -31,17 +32,37 @@ class FilterManager(private val context: Context, private val prefs: Prefs) {
     private val main = Handler(Looper.getMainLooper())
     private val dir = File(context.filesDir, "filters")
 
+    @Volatile
+    private var lastDueCheck = 0L
+
     fun start() {
         worker.execute {
             dir.mkdirs()
             rebuild()
-            if (System.currentTimeMillis() - prefs.lastFilterUpdate > UPDATE_INTERVAL_MS) download()
+            downloadDue()
         }
+    }
+
+    /** Called when the app comes back to the screen: a TV can leave it open for days. */
+    fun refreshIfDue() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDueCheck < 60L * 60 * 1000) return
+        lastDueCheck = now
+        worker.execute { downloadDue() }
+    }
+
+    private fun downloadDue() {
+        val now = System.currentTimeMillis()
+        val due = lists().filter { l ->
+            val last = prefs.listUpdated(l.id)
+            !File(dir, l.id + ".txt").exists() || now - last > l.intervalMs || last > now
+        }
+        if (due.isNotEmpty()) download(due)
     }
 
     fun updateNow(done: (String) -> Unit) {
         worker.execute {
-            val msg = download()
+            val msg = download(lists())
             main.post { done(msg) }
         }
     }
@@ -72,21 +93,24 @@ class FilterManager(private val context: Context, private val prefs: Prefs) {
             "(compiled in ${SystemClock.elapsedRealtime() - t0} ms)"
     }
 
-    private fun download(): String {
+    private fun download(which: List<FilterList>): String {
         var ok = 0
         val failed = ArrayList<String>()
-        for (l in lists()) {
+        for (l in which) {
             try {
                 val text = fetchWithIncludes(l.url, 0)
                 if (text.length < 200) throw IOException("empty list")
                 File(dir, l.id + ".txt").writeText(text)
+                prefs.setListUpdated(l.id, System.currentTimeMillis())
                 ok++
             } catch (_: Exception) {
                 failed.add(l.name)
             }
         }
-        if (ok > 0) prefs.lastFilterUpdate = System.currentTimeMillis()
-        rebuild()
+        if (ok > 0) {
+            prefs.lastFilterUpdate = System.currentTimeMillis()
+            rebuild()
+        }
         return if (failed.isEmpty()) "Filters updated ($ok lists)" else "Updated $ok lists; failed: ${failed.joinToString()}"
     }
 
@@ -125,12 +149,13 @@ class FilterManager(private val context: Context, private val prefs: Prefs) {
     }
 
     companion object {
-        private const val UPDATE_INTERVAL_MS = 12L * 60 * 60 * 1000
+        const val DAILY_MS = 24L * 60 * 60 * 1000
+        const val LONG_INTERVAL_MS = 10 * DAILY_MS
 
         val DEFAULT_LISTS = listOf(
             FilterList("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"),
             FilterList("ubo-filters", "uBlock filters – Ads", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
-            FilterList("ubo-quick-fixes", "uBlock filters – Quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"),
+            FilterList("ubo-quick-fixes", "uBlock filters – Quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt", DAILY_MS),
             FilterList("ubo-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
         )
     }

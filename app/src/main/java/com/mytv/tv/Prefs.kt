@@ -38,6 +38,19 @@ class Prefs(context: Context) {
         get() = sp.getLong("filters_updated", 0)
         set(v) = sp.edit().putLong("filters_updated", v).apply()
 
+    fun listUpdated(id: String): Long = sp.getLong("list_updated_$id", 0)
+
+    fun setListUpdated(id: String, time: Long) = sp.edit().putLong("list_updated_$id", time).apply()
+
+    var lastUpdateCheck: Long
+        get() = sp.getLong("update_checked", 0)
+        set(v) = sp.edit().putLong("update_checked", v).apply()
+
+    /** A release the user chose "Skip this version" for. */
+    var skippedVersion: String
+        get() = sp.getString("update_skipped", "") ?: ""
+        set(v) = sp.edit().putString("update_skipped", v).apply()
+
     var totalBlocked: Long
         get() = sp.getLong("total_blocked", 0)
         set(v) = sp.edit().putLong("total_blocked", v).apply()

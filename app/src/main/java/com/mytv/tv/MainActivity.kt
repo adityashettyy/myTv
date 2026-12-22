@@ -11,10 +11,12 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -94,6 +96,10 @@ class MainActivity : Activity(), CursorView.Host {
     private var jsFullscreen = false
     private var lastPlayingAt = 0L
     private var lastBackPress = 0L
+    private lateinit var updater: Updater
+    private var pendingUpdate: Updater.Release? = null      // found while a video was fullscreen
+    private var awaitingInstallPermission: Updater.Release? = null
+    private var updateDialog: AlertDialog? = null
     private val ui = Handler(Looper.getMainLooper())
 
     // ===================================================================== lifecycle
@@ -104,6 +110,7 @@ class MainActivity : Activity(), CursorView.Host {
         chromeMajor = detectChromeMajor()
         bootstrapScript = assets.open("js/bootstrap.js").bufferedReader().use { it.readText() }
             .replace("__CV_BRIDGE__", prefs.bridgeName)
+        updater = Updater(this, prefs)
         buildUi()
         installServiceWorkerHook()
         createWebView()
@@ -120,6 +127,15 @@ class MainActivity : Activity(), CursorView.Host {
         super.onResume()
         webView.onResume()
         webView.resumeTimers()
+        filters.refreshIfDue()
+        val waiting = awaitingInstallPermission
+        if (waiting != null) {
+            // Back from the "install unknown apps" settings screen.
+            awaitingInstallPermission = null
+            if (canInstallPackages()) startUpdate(waiting)
+        } else if (updater.isDue()) {
+            ui.postDelayed({ checkForUpdate(manual = false) }, 8_000)
+        }
     }
 
     override fun onPause() {
@@ -131,8 +147,93 @@ class MainActivity : Activity(), CursorView.Host {
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        updater.release()
         webView.destroy()
         super.onDestroy()
+    }
+
+    // ===================================================================== self-update
+
+    private fun checkForUpdate(manual: Boolean) {
+        if (!manual && (isFinishing || !updater.isDue())) return
+        if (manual) toast("Checking for updates…")
+        updater.check(manual, onResult = { r ->
+            when {
+                r != null -> offerUpdate(r)
+                manual -> toast("myTv ${updater.currentVersion} is the latest version")
+            }
+        }, onError = { msg ->
+            if (manual) toast("Couldn't check for updates ($msg)")
+        })
+    }
+
+    private fun offerUpdate(r: Updater.Release) {
+        if (isFinishing) return
+        if (inVideoMode()) {
+            pendingUpdate = r // ask when the video leaves fullscreen
+            return
+        }
+        pendingUpdate = null
+        val notes = r.notes.take(700).ifBlank { "Bug fixes and improvements." }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("myTv ${r.version} is available")
+            .setMessage(
+                "You have ${updater.currentVersion}.\n\n$notes\n\n" +
+                    "myTv closes while the update installs. Open it again from your apps afterwards; you stay signed in.",
+            )
+            .setPositiveButton("Update") { _, _ -> startUpdate(r) }
+            .setNeutralButton("Skip this version") { _, _ -> prefs.skippedVersion = r.version }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun canInstallPackages() =
+        Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+
+    private fun startUpdate(r: Updater.Release) {
+        if (!canInstallPackages()) {
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Allow myTv to install its update")
+                .setMessage(
+                    "One time only: on the next screen turn on \"Allow from this source\" for myTv, " +
+                        "then press Back. The update continues by itself.",
+                )
+                .setPositiveButton("Open setting") { _, _ ->
+                    awaitingInstallPermission = r
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                        } catch (_: Exception) {
+                            awaitingInstallPermission = null
+                            toast("Install it from is.gd/mytvlatest with Downloader instead")
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        val progress = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Updating myTv to ${r.version}")
+            .setMessage("Downloading…")
+            .setCancelable(false)
+            .show()
+        updateDialog = progress
+        updater.downloadAndInstall(r, onProgress = { pct ->
+            progress.setMessage(if (pct >= 100) "Installing…" else "Downloading… $pct%")
+        }, onError = { msg -> onUpdateFailed(msg) })
+    }
+
+    fun onUpdateFailed(msg: String) {
+        updateDialog?.dismiss()
+        updateDialog = null
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Update didn't install")
+            .setMessage("$msg\n\nYou can also install the latest version with Downloader: https://is.gd/mytvlatest")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun detectChromeMajor(): Int {
@@ -158,6 +259,8 @@ class MainActivity : Activity(), CursorView.Host {
         root.addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
         // Small button for remotes without a Menu key (Google TV): point at it and press OK.
+        // Top left, where TV apps keep their menu. It shows for a few seconds on each page and
+        // whenever the pointer goes to that corner, so it doesn't cover the site's own logo for long.
         appsButton = TextView(this).apply {
             text = "☰ Apps"
             textSize = 14f
@@ -168,14 +271,15 @@ class MainActivity : Activity(), CursorView.Host {
                 addState(intArrayOf(android.R.attr.state_pressed), rounded(0xFF2E7DAF.toInt()))
                 addState(intArrayOf(), rounded(0xB30F1A24.toInt()))
             }
-            alpha = 0.85f
+            alpha = 0f
+            visibility = View.GONE
             isFocusable = false
             isClickable = true
             setOnClickListener { openSwitcher() }
         }
         root.addView(appsButton, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END,
-        ).apply { setMargins(0, 0, dp(14), dp(14)) })
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START,
+        ).apply { setMargins(dp(10), dp(10), 0, 0) })
 
         fullscreenHolder = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -204,7 +308,38 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     private fun updateAppsButton() {
-        appsButton.visibility = if (inVideoMode() || switcher.isShowing) View.GONE else View.VISIBLE
+        if (inVideoMode() || switcher.isShowing) {
+            ui.removeCallbacks(fadeAppsButton)
+            appsButton.animate().cancel()
+            appsButton.alpha = 0f
+            appsButton.visibility = View.GONE
+        } else {
+            peekAppsButton()
+        }
+    }
+
+    /** Shows the Apps button, then fades it out after [ms]. */
+    private fun peekAppsButton(ms: Long = 4_000) {
+        if (inVideoMode() || switcher.isShowing) return
+        ui.removeCallbacks(fadeAppsButton)
+        if (appsButton.visibility != View.VISIBLE || appsButton.alpha < 0.9f) {
+            appsButton.visibility = View.VISIBLE
+            appsButton.animate().alpha(0.92f).setDuration(150).start()
+        }
+        ui.postDelayed(fadeAppsButton, ms)
+    }
+
+    private val fadeAppsButton = Runnable {
+        appsButton.animate().alpha(0f).setDuration(300)
+            .withEndAction { if (appsButton.alpha < 0.05f) appsButton.visibility = View.GONE }
+            .start()
+    }
+
+    /** The pointer is in the top-left corner: show the Apps button while it stays there. */
+    private fun appsCorner(x: Float, y: Float): Boolean {
+        val w = appsButton.width.takeIf { it > 0 } ?: dp(90)
+        val h = appsButton.height.takeIf { it > 0 } ?: dp(36)
+        return x < dp(10) + w + dp(28) && y < dp(10) + h + dp(28)
     }
 
     // ================================================================== app switcher
@@ -577,6 +712,7 @@ class MainActivity : Activity(), CursorView.Host {
             pageHost = Uri.parse(url).host ?: ""
             blockedOnPage.set(0)
             textDialog?.dismiss()
+            peekAppsButton()
             if (!docStartScript) view.evaluateJavascript(bootstrapScript, null)
             if (jsFullscreen) onMediaEvent("fs-off")
         }
@@ -632,6 +768,12 @@ class MainActivity : Activity(), CursorView.Host {
         if (!jsFullscreen) cursor.setVideoMode(false)
         updateAppsButton()
         webView.requestFocus()
+        offerPendingUpdate()
+    }
+
+    private fun offerPendingUpdate() {
+        val r = pendingUpdate ?: return
+        ui.postDelayed({ if (!inVideoMode() && pendingUpdate === r) offerUpdate(r) }, 1500)
     }
 
     // ================================================================ media events
@@ -655,6 +797,7 @@ class MainActivity : Activity(), CursorView.Host {
                 jsFullscreen = false
                 if (customView == null) cursor.setVideoMode(false)
                 updateAppsButton()
+                offerPendingUpdate()
             }
             "want-fs" -> if (!inVideoMode()) fullscreenWithGesture()
             "edit-ce" -> showWebKeyboard()
@@ -868,6 +1011,7 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     override fun cursorHover(x: Float, y: Float) {
+        if (appsCorner(x, y)) peekAppsButton(2_500)
         val target: View = if (customView != null) fullscreenHolder else webView
         val r = rectInRoot(target)
         if (!r.contains(x.toInt(), y.toInt())) return
@@ -969,6 +1113,7 @@ class MainActivity : Activity(), CursorView.Host {
             webView.clearCache(true)
             toast("Browsing data cleared")
         }
+        items += "Check for updates (you have ${updater.currentVersion})" to { checkForUpdate(manual = true) }
         items += "About & diagnostics" to { showAbout() }
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
