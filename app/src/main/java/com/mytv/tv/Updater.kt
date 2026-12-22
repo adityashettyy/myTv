@@ -37,6 +37,9 @@ class Updater(private val activity: Activity, private val prefs: Prefs) {
 
     fun isDue() = System.currentTimeMillis() - prefs.lastUpdateCheck > CHECK_INTERVAL_MS
 
+    /** A newer version the last check found (even if skipped or put off), or null. */
+    fun knownNewer(): String? = prefs.latestSeenVersion.takeIf { it.isNotEmpty() && isNewer(it, currentVersion) }
+
     /**
      * Looks for a newer release. [onResult] runs on the main thread with the release, or null when
      * there is none (or it was skipped and [manual] is false). [onError] gets a short reason.
@@ -48,6 +51,7 @@ class Updater(private val activity: Activity, private val prefs: Prefs) {
             try {
                 val r = fetchLatest()
                 prefs.lastUpdateCheck = System.currentTimeMillis()
+                if (r != null) prefs.latestSeenVersion = r.version
                 val newer = r != null && isNewer(r.version, currentVersion)
                 val show = newer && (manual || r!!.version != prefs.skippedVersion)
                 main.post { onResult(if (show) r else null) }

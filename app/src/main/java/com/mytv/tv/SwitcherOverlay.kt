@@ -27,7 +27,7 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         fun onAction(action: Action)
     }
 
-    enum class Action { HOME, RELOAD, WEBSITE, SHIELD, REMOTE, SETTINGS }
+    enum class Action { HOME, RELOAD, WEBSITE, SHIELD, REMOTE, UPDATE, SETTINGS }
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
@@ -46,12 +46,13 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
 
     val isShowing get() = visibility == View.VISIBLE
 
-    fun show(platforms: List<Platforms.Platform>, currentId: String?, shieldLabel: String, remoteLabel: String?) {
+    /** [newVersion]: a newer myTv is known to exist, so the update button leads the actions, in green. */
+    fun show(platforms: List<Platforms.Platform>, currentId: String?, shieldLabel: String, remoteLabel: String?, newVersion: String?) {
         panel.removeAllViews()
         panel.addView(label("Switch to", 22f, Color.WHITE, bold = true), wrap().apply { bottomMargin = dp(12) })
 
         var focusTarget: View? = null
-        val perRow = 6
+        val perRow = if (platforms.size <= 4) 4 else 6
         platforms.chunked(perRow).forEach { rowItems ->
             val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             for (i in 0 until perRow) {
@@ -70,11 +71,15 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
+        if (newVersion != null) {
+            actions.addView(action("⬆  Update to $newVersion", highlight = true) { listener.onAction(Action.UPDATE) })
+        }
         actions.addView(action("⌂  Home") { listener.onAction(Action.HOME) })
         actions.addView(action("⟳  Reload") { listener.onAction(Action.RELOAD) })
         actions.addView(action("⌕  Website or search") { listener.onAction(Action.WEBSITE) })
         actions.addView(action(shieldLabel) { listener.onAction(Action.SHIELD) })
         if (remoteLabel != null) actions.addView(action(remoteLabel) { listener.onAction(Action.REMOTE) })
+        if (newVersion == null) actions.addView(action("⬆  Check for updates") { listener.onAction(Action.UPDATE) })
         actions.addView(action("⚙  Settings") { listener.onAction(Action.SETTINGS) })
         // Scrolls sideways if the buttons don't fit (the D-pad focus scrolls it along).
         val actionScroll = HorizontalScrollView(context).apply {
@@ -146,7 +151,7 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         focusable(this, shape(p.color, 0x33FFFFFF, 1, 12), shape(p.color, Color.WHITE, 3, 12)) { listener.onPlatform(p) }
     }
 
-    private fun action(text: String, onClick: () -> Unit) = TextView(context).apply {
+    private fun action(text: String, highlight: Boolean = false, onClick: () -> Unit) = TextView(context).apply {
         this.text = text
         textSize = 16f
         setTextColor(Color.WHITE)
@@ -155,6 +160,8 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(6), 0, dp(6), 0)
         }
-        focusable(this, shape(0xFF1C2B38.toInt(), 0, 0, 22), shape(0xFF2E7DAF.toInt(), Color.WHITE, 2, 22), onClick)
+        val fill = if (highlight) 0xFF1E7A3C.toInt() else 0xFF1C2B38.toInt()
+        val focusFill = if (highlight) 0xFF2EA05A.toInt() else 0xFF2E7DAF.toInt()
+        focusable(this, shape(fill, 0, 0, 22), shape(focusFill, Color.WHITE, 2, 22), onClick)
     }
 }

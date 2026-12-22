@@ -2,6 +2,11 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.1
+- Updating is one press: the Apps menu shows a green "⬆ Update to …" button when a newer myTv exists, or "⬆ Check for updates".
+- The app list is now YouTube, Prime Video, JioHotstar and SonyLIV. Other sites still open through "Website or search".
+- About & diagnostics has a DRM check: what copy protection the TV has, and what web pages in myTv are given. Open it on Prime, JioHotstar or SonyLIV.
+
 ## 0.2.0
 - YouTube opens in its TV interface (big tiles, made for the remote). Sign in with the code it shows. Switch back in Settings → YouTube: TV interface.
 - TV-style remote on other sites: the D-pad moves a highlight between tiles and buttons and OK opens them. Hold OK to use the pointer on a site instead (remembered); hold OK again for the highlight.

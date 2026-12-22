@@ -80,6 +80,11 @@ class Prefs(context: Context) {
         get() = sp.getString("update_skipped", "") ?: ""
         set(v) = sp.edit().putString("update_skipped", v).apply()
 
+    /** Newest version the last update check saw on GitHub (shown as a button in the Apps menu). */
+    var latestSeenVersion: String
+        get() = sp.getString("update_latest_seen", "") ?: ""
+        set(v) = sp.edit().putString("update_latest_seen", v).apply()
+
     var totalBlocked: Long
         get() = sp.getLong("total_blocked", 0)
         set(v) = sp.edit().putLong("total_blocked", v).apply()

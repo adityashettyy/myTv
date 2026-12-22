@@ -298,6 +298,7 @@ class MainActivity : Activity(), CursorView.Host {
                     SwitcherOverlay.Action.SHIELD -> toggleSitePause()
                     SwitcherOverlay.Action.SETTINGS -> showSettings()
                     SwitcherOverlay.Action.REMOTE -> toggleRemoteStyle()
+                    SwitcherOverlay.Action.UPDATE -> checkForUpdate(manual = true)
                 }
             }
         })
@@ -352,7 +353,7 @@ class MainActivity : Activity(), CursorView.Host {
             return
         }
         textDialog?.dismiss()
-        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel(), remoteLabel())
+        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel(), remoteLabel(), updater.knownNewer())
         updateAppsButton()
     }
 
@@ -1463,12 +1464,34 @@ class MainActivity : Activity(), CursorView.Host {
             append("Early script injection: ${if (docStartScript) "supported" else "NOT supported (YouTube blocking weaker; update Android System WebView)"}\n")
             append("Client-hint spoofing: ${if (uaMetadataNative) "native" else "JavaScript fallback"}\n")
             append("Fullscreen on this page: $fullscreenApi\n")
+            append("\nDRM (copy protection used by Prime, JioHotstar, SonyLIV)\n")
+            append(try { DrmCheck.device() } catch (e: Exception) { "TV check failed: ${e.message}\n" })
         }
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+        val site = pageHost.ifEmpty { "the home page" }
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("About myTv")
-            .setMessage(text)
+            .setMessage("$text\nWeb pages in myTv (checked on $site): checking…")
             .setPositiveButton("OK", null)
             .show()
+        // The web side is asked inside the open page, the way a streaming site asks.
+        webView.evaluateJavascript(DrmCheck.PROBE_JS, null)
+        val started = SystemClock.uptimeMillis()
+        fun poll() {
+            webView.evaluateJavascript(DrmCheck.POLL_JS) { res ->
+                val s = try { org.json.JSONArray("[$res]").optString(0) } catch (_: Exception) { "" }
+                val finished = s.startsWith("D:")
+                val timedOut = SystemClock.uptimeMillis() - started > 10_000
+                val lines = s.drop(2).ifBlank { "no answer from the page" }
+                if (finished || timedOut) {
+                    if (dialog.isShowing) {
+                        dialog.setMessage("$text\nWeb pages in myTv (checked on $site):\n$lines" + (if (finished) "" else "\n(no answer after 10 s)"))
+                    }
+                } else {
+                    ui.postDelayed({ poll() }, 400)
+                }
+            }
+        }
+        ui.postDelayed({ poll() }, 400)
     }
 
     companion object {

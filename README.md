@@ -30,10 +30,11 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
   that site to a mouse pointer (remembered per site); hold OK again for the highlight. Pages show larger, with
   fewer items (☰ → Settings → *Page size*, default 150%). During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
 - **Self-update**: once a month myTv checks this repo's latest release and, if there is a newer version, shows
-  its notes and asks before downloading and installing it (☰ → Settings → *Check for updates* any time).
+  its notes and asks before downloading and installing it. Any time: ☰ Apps → *⬆ Check for updates*; when a
+  newer version is known, that button turns green and reads *⬆ Update to …*.
 - **App switcher**: ☰ Menu, holding Back, or the small top-left "☰ Apps" button (◀ or ▲ past the page's
   edge, then OK) opens a switcher with the streaming
-  sites (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
+  sites: YouTube, Prime Video, JioHotstar and SonyLIV (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
   pause and settings are there too.
 - **Typing**: picking a text field on a web page opens a text box that the TV keyboard and the phone remote
   app both type into; the text then goes into the page. "Go" also presses Enter, "Next" moves to the next field.
@@ -61,6 +62,8 @@ options. Turn on USB/network debugging, then use the same `adb` commands, or the
 - If a site breaks, use the ⊘ button or ☰ → *Pause blocking on this site*.
 - ☰ → *About & diagnostics* shows whether your TV's WebView supports early script injection. That is needed for
   the strongest YouTube rules. If it says "NOT supported", update *Android System WebView*.
+- **DRM-protected shows** (Prime Video, JioHotstar, SonyLIV) need the TV's Widevine DRM to be available to web
+  pages. Some TVs only give it to apps. Open *About & diagnostics* on one of those sites to see what yours offers.
 
 ## Releases (built on GitHub)
 Releases are built, signed and published by GitHub Actions (`.github/workflows/build.yml`), so they don't depend

@@ -26,6 +26,12 @@ class PlatformsTest {
     }
 
     @Test
+    fun onlyTheFourKeptSites() {
+        assertEquals(listOf("yt", "pv", "hs", "sl"), Platforms.all.map { it.id })
+        assertNull(Platforms.forUrl("https://www.zee5.com/"))
+    }
+
+    @Test
     fun signInPagesAreNotResumed() {
         assertFalse(Platforms.isResumable("https://www.amazon.in/ap/signin?openid.return_to=x"))
         assertFalse(Platforms.isResumable("https://www.hotstar.com/in/login"))
