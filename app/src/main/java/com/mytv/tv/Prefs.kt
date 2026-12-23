@@ -7,16 +7,16 @@ import java.security.SecureRandom
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("mytv", Context.MODE_PRIVATE)
 
-    private fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
-    private fun putBool(key: String, v: Boolean) = sp.edit().putBoolean(key, v).apply()
+    // Since 0.3.0 most options are gone from Settings and fixed at what they defaulted to.
+    // Values an older version stored ("adblock" off, paused sites, a page size, a home page,
+    // extra lists…) are ignored, so a TV can't be stuck with a setting nobody can reach.
 
-    var adblock: Boolean
-        get() = bool("adblock", true)
-        set(v) = putBool("adblock", v)
+    /** Ad blocking is always on, on every site. */
+    val adblock: Boolean
+        get() = true
 
-    var autoFullscreen: Boolean
-        get() = bool("auto_fullscreen", true)
-        set(v) = putBool("auto_fullscreen", v)
+    val autoFullscreen: Boolean
+        get() = true
 
     /**
      * Steering players to 1080p (YouTube's quality, other players' starting level and cap).
@@ -26,36 +26,27 @@ class Prefs(context: Context) {
     val preferHd: Boolean
         get() = false
 
-    var avoidAv1: Boolean
-        get() = bool("avoid_av1", true)
-        set(v) = putBool("avoid_av1", v)
+    val avoidAv1: Boolean
+        get() = true
 
-    var desktopMode: Boolean
-        get() = bool("desktop_mode", true)
-        set(v) = putBool("desktop_mode", v)
+    val desktopMode: Boolean
+        get() = true
 
-    /** Open YouTube in its own TV interface (youtube.com/tv) instead of the desktop site. */
-    var youtubeTv: Boolean
-        get() = bool("youtube_tv", true)
-        set(v) = putBool("youtube_tv", v)
+    /** YouTube opens in its own TV interface (youtube.com/tv). */
+    val youtubeTv: Boolean
+        get() = true
 
-    /** TV-style remote: a highlight that jumps between tiles and buttons (false = mouse pointer). */
-    var highlightNav: Boolean
-        get() = bool("highlight_nav", true)
-        set(v) = putBool("highlight_nav", v)
+    /** TV-style remote: a highlight that jumps between tiles and buttons (hold OK swaps to the pointer per site). */
+    val highlightNav: Boolean
+        get() = true
 
-    /**
-     * JioHotstar: the Widevine level its player tells its servers. "basic" = the TV's real level
-     * for web pages (SW_SECURE_CRYPTO); "laptop" = what a laptop's browser reports (SW_SECURE_DECODE).
-     */
-    var hotstarDrm: String
-        get() = if (sp.getString("hotstar_drm", "basic") == "laptop") "laptop" else "basic"
-        set(v) = sp.edit().putString("hotstar_drm", v).apply()
+    /** JioHotstar is told the TV's real Widevine level for web pages (SW_SECURE_CRYPTO). */
+    val hotstarDrm: String
+        get() = "basic"
 
-    /** Page size in percent, like a laptop browser's zoom (bigger = fewer, larger tiles on screen). */
-    var pageZoom: Int
-        get() = sp.getInt("page_zoom", 150)
-        set(v) = sp.edit().putInt("page_zoom", v).apply()
+    /** Page size in percent, like a laptop browser's zoom. */
+    val pageZoom: Int
+        get() = 150
 
     @Volatile
     private var pointerSites: Set<String> = HashSet(sp.getStringSet("pointer_sites", emptySet()) ?: emptySet())
@@ -71,9 +62,8 @@ class Prefs(context: Context) {
         sp.edit().putStringSet("pointer_sites", next).apply()
     }
 
-    var homeUrl: String
-        get() = sp.getString("home", HOME_DEFAULT) ?: HOME_DEFAULT
-        set(v) = sp.edit().putString("home", v).apply()
+    val homeUrl: String
+        get() = HOME_DEFAULT
 
     var lastFilterUpdate: Long
         get() = sp.getLong("filters_updated", 0)
@@ -101,30 +91,13 @@ class Prefs(context: Context) {
         get() = sp.getLong("total_blocked", 0)
         set(v) = sp.edit().putLong("total_blocked", v).apply()
 
-    var extraLists: List<String>
-        get() = (sp.getString("extra_lists", "") ?: "").lines().map { it.trim() }.filter { it.startsWith("http") }
-        set(v) = sp.edit().putString("extra_lists", v.joinToString("\n")).apply()
+    /** No extra filter lists: EasyList, the uBlock Origin lists and myTv's own rules only. */
+    val extraLists: List<String>
+        get() = emptyList()
 
-    @Volatile
-    private var paused: Set<String> = HashSet(sp.getStringSet("paused_sites", emptySet()) ?: emptySet())
-
-    fun isPaused(host: String): Boolean = host.isNotEmpty() && paused.contains(Domains.registrable(host))
-
-    /** Returns the new paused state. */
-    fun togglePaused(host: String): Boolean {
-        val site = Domains.registrable(host)
-        val next = HashSet(paused)
-        val nowPaused = if (next.contains(site)) {
-            next.remove(site)
-            false
-        } else {
-            next.add(site)
-            true
-        }
-        paused = next
-        sp.edit().putStringSet("paused_sites", next).apply()
-        return nowPaused
-    }
+    /** Blocking can't be paused on a site any more. */
+    @Suppress("UNUSED_PARAMETER")
+    fun isPaused(host: String): Boolean = false
 
     /** How often each platform was opened, by platform id. */
     fun usage(): Map<String, Int> {

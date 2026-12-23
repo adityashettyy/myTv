@@ -2,7 +2,9 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
-## 0.2.11
+## 0.3.0
+- The Apps menu (Menu ☰ or hold Back) now holds only the four apps and ⚙ Settings. Home, Reload, Website or search, the ad-blocking shield, the remote switch and the update button are gone. Updates still come through Settings → Check for updates and the monthly prompt.
+- Settings now holds only Check for updates, About & diagnostics and, while testing goes on, Allow debugging from PC. Everything else is fixed the way it was set by default: ad blocking always on (on every site), JioHotstar copy protection basic, auto fullscreen on, AV1 avoided, YouTube in its TV interface, the highlight remote (hold OK still switches a site to the pointer), page size 150%, desktop sites, the built-in home page, no extra filter lists. Cookies are never cleared, so the apps stay signed in.
 - JioHotstar: when a page or a title's pop-up opens, the white highlight now waits 3 seconds before it appears, so it doesn't land on a box that is still loading. A button pressed during the wait isn't lost: the highlight shows up when the wait ends. The player page isn't affected.
 
 ## 0.2.10

@@ -24,18 +24,18 @@ It uses the TV's own Chromium WebView engine, so the APK is about 200 KB.
 - **Desktop Chrome mode**: OTT sites serve the same player you get on a laptop.
 - **YouTube's TV interface**: YouTube opens at youtube.com/tv, the same big-tile layout as the YouTube TV app,
   driven by the remote. Sign in with the code it shows (on your phone at yt.be/activate). The same ad rules
-  apply. ☰ → Settings → *YouTube: TV interface* switches back to the desktop site.
+  apply.
 - **TV controls**: on other sites the D-pad moves a highlight between links, tiles and buttons, like a TV
   app; OK opens the highlighted item, and sliding rows are moved along with their own arrows. Hold OK to switch
   that site to a mouse pointer (remembered per site); hold OK again for the highlight. Pages show larger, with
-  fewer items (☰ → Settings → *Page size*, default 150%). During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
+  fewer items (150% page size). During fullscreen video, OK pauses and ◀ ▶ seek 10 s.
 - **Self-update**: once a month myTv checks this repo's latest release and, if there is a newer version, shows
-  its notes and asks before downloading and installing it. Any time: ☰ Apps → *⬆ Check for updates*; when a
-  newer version is known, that button turns green and reads *⬆ Update to …*.
+  its notes and asks before downloading and installing it. Any time: ☰ Apps → ⚙ Settings → *Check for updates*.
 - **App switcher**: ☰ Menu, holding Back, or the small top-left "☰ Apps" button (◀ or ▲ past the page's
   edge, then OK) opens a switcher with the streaming
-  sites: YouTube, Prime Video, JioHotstar and SonyLIV (most used first). Each site reopens where you left it. Home, reload, website/search, ad-blocking
-  pause and settings are there too.
+  sites: YouTube, Prime Video, JioHotstar and SonyLIV (most used first). Each site reopens where you left it. ⚙ Settings
+  is there too: Check for updates, About & diagnostics and (while testing) Allow debugging from PC. Everything
+  else is fixed: ad blocking always on, YouTube in its TV interface, highlight remote, 150% page size.
 - **Typing**: picking a text field on a web page opens a text box that the TV keyboard and the phone remote
   app both type into; the text then goes into the page. "Go" also presses Enter, "Next" moves to the next field.
 

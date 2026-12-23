@@ -13,7 +13,7 @@ object Platforms {
         val domains: List<String>,
     )
 
-    // Kept to the four the user watches. Other sites still open through "Website or search".
+    // Kept to the four the user watches.
     val all = listOf(
         Platform("yt", "YouTube", "https://www.youtube.com/", 0xFFE62117.toInt(), listOf("youtube.com")),
         Platform("pv", "Prime Video", "https://www.primevideo.com/", 0xFF00A8E1.toInt(), listOf("primevideo.com")),

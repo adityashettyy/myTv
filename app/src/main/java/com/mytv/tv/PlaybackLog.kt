@@ -8,7 +8,7 @@ import java.util.Locale
 /**
  * Playback log for Prime Video, JioHotstar and SonyLIV: what the page script noted about copy
  * protection (DRM level asked and given, licence request and result, key status, video errors).
- * Kept in memory only, the last [MAX] lines, shown in Settings → Playback log.
+ * Kept in memory only, the last [MAX] lines (no screen since 0.3.0; read over PC debugging).
  */
 object PlaybackLog {
     private const val MAX = 400

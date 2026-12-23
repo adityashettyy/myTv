@@ -35,7 +35,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.CheckBox
@@ -55,7 +54,6 @@ import com.mytv.tv.adblock.PageFlag
 import com.mytv.tv.adblock.Redirects
 import com.mytv.tv.adblock.RequestTypes
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
@@ -312,13 +310,7 @@ class MainActivity : Activity(), CursorView.Host {
             override fun onAction(action: SwitcherOverlay.Action) {
                 hideSwitcher()
                 when (action) {
-                    SwitcherOverlay.Action.HOME -> goHome()
-                    SwitcherOverlay.Action.RELOAD -> webView.reload()
-                    SwitcherOverlay.Action.WEBSITE -> showWebsiteDialog()
-                    SwitcherOverlay.Action.SHIELD -> toggleSitePause()
                     SwitcherOverlay.Action.SETTINGS -> showSettings()
-                    SwitcherOverlay.Action.REMOTE -> toggleRemoteStyle()
-                    SwitcherOverlay.Action.UPDATE -> checkForUpdate(manual = true)
                 }
             }
         })
@@ -376,7 +368,7 @@ class MainActivity : Activity(), CursorView.Host {
             return
         }
         textDialog?.dismiss()
-        switcher.show(Platforms.byUsage(prefs), currentPlatform, shieldLabel(), remoteLabel(), updater.knownNewer())
+        switcher.show(Platforms.byUsage(prefs), currentPlatform)
         updateAppsButton()
     }
 
@@ -385,12 +377,6 @@ class MainActivity : Activity(), CursorView.Host {
         switcher.hide()
         updateAppsButton()
         webView.requestFocus()
-    }
-
-    private fun remoteLabel(): String? = when (navMode) {
-        Nav.FOCUS -> "🖱  Use pointer here"
-        Nav.POINTER -> if (prefs.highlightNav) "▦  Use highlight here" else null
-        Nav.KEYS -> null
     }
 
     /** Opens a platform where it was last left (not on a sign-in or payment page). */
@@ -428,44 +414,6 @@ class MainActivity : Activity(), CursorView.Host {
             prefs.bumpUsage(p.id)
         }
         if (Platforms.isResumable(url)) prefs.setLastUrl(p.id, url)
-    }
-
-    private fun shieldLabel(): String {
-        val host = pageHost
-        return when {
-            !prefs.adblock -> "⊘  Ad blocking is off"
-            host.isEmpty() -> "⊘  ${blockedOnPage.get()} blocked"
-            prefs.isPaused(host) -> "⊘  Resume blocking here"
-            else -> "⊘  ${blockedOnPage.get()} blocked · pause here"
-        }
-    }
-
-    private fun showWebsiteDialog() {
-        val input = EditText(this).apply {
-            setSingleLine()
-            textSize = 20f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            hint = "Search Google or type a website"
-            setText(displayUrl(webView.url))
-            setSelectAllOnFocus(true)
-        }
-        val box = FrameLayout(this).apply {
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(input)
-        }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Website or search")
-            .setView(box)
-            .setPositiveButton("Go") { _, _ -> navigate(input.text.toString()) }
-            .setNegativeButton("Cancel", null)
-            .create()
-        input.setOnEditorActionListener { _, _, _ ->
-            navigate(input.text.toString())
-            dialog.dismiss()
-            true
-        }
-        showWithKeyboard(dialog, input)
     }
 
     private fun showWithKeyboard(dialog: AlertDialog, input: EditText) {
@@ -776,9 +724,6 @@ class MainActivity : Activity(), CursorView.Host {
         val n = blockedSession.getAndSet(0)
         if (n > 0) prefs.totalBlocked = prefs.totalBlocked + n
     }
-
-    private fun displayUrl(url: String?): String =
-        if (url == null || url.startsWith("file:///android_asset/")) "" else url
 
     private inner class Client : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -1359,19 +1304,6 @@ class MainActivity : Activity(), CursorView.Host {
         }
     }
 
-    private fun navigate(input: String) {
-        val t = input.trim()
-        if (t.isEmpty()) return
-        val url = when {
-            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*").matches(t) -> t
-            !t.contains(' ') && t.indexOf('.') > 0 -> "https://$t"
-            else -> "https://www.google.com/search?q=" + URLEncoder.encode(t, "UTF-8")
-        }
-        if (inVideoMode()) exitFullscreen()
-        webView.requestFocus()
-        open(url)
-    }
-
     // ============================================= remote: highlight, pointer or site keys
 
     /**
@@ -1387,7 +1319,7 @@ class MainActivity : Activity(), CursorView.Host {
 
     private fun navModeFor(url: String?): Nav = when {
         prefs.youtubeTv && YouTubeTv.isTvUrl(url) -> Nav.KEYS
-        !prefs.highlightNav || prefs.usesPointer(Domains.hostOf(url)) -> Nav.POINTER
+        prefs.usesPointer(Domains.hostOf(url)) -> Nav.POINTER
         else -> Nav.FOCUS
     }
 
@@ -1426,10 +1358,6 @@ class MainActivity : Activity(), CursorView.Host {
                 toast("Pointer on $site · hold OK for the highlight again")
             }
             Nav.POINTER -> {
-                if (!prefs.highlightNav) {
-                    toast("Highlight is off · turn it on in Settings")
-                    return
-                }
                 prefs.setUsesPointer(host, false)
                 val fn = prefs.bridgeName + "_nav"
                 webView.evaluateJavascript("typeof window['$fn']") { type ->
@@ -1566,30 +1494,15 @@ class MainActivity : Activity(), CursorView.Host {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    private fun toggleSitePause() {
-        val host = pageHost
-        if (host.isEmpty()) {
-            toast("Ad blocking is ${onOff(prefs.adblock)}")
-            return
-        }
-        val paused = prefs.togglePaused(host)
-        toast(if (paused) "Ad blocking paused on ${Domains.registrable(host)}" else "Ad blocking resumed on ${Domains.registrable(host)}")
-        webView.reload()
-    }
-
+    /**
+     * Settings: updates and About, plus the switch for live debugging from a PC, kept while the
+     * owner and Claude still debug sites on the TV. Every other option was removed in 0.3.0 and
+     * is fixed at its old default (see [Prefs]).
+     */
     private fun showSettings() {
-        val host = pageHost
         val items = ArrayList<Pair<String, () -> Unit>>()
-        items += "Ad blocking: ${onOff(prefs.adblock)}" to {
-            prefs.adblock = !prefs.adblock
-            webView.reload()
-        }
-        if (host.isNotEmpty()) {
-            val site = Domains.registrable(host)
-            items += (if (prefs.isPaused(host)) "Resume blocking on $site" else "Pause blocking on $site") to { toggleSitePause() }
-        }
-        items += "DRM check (on this site)" to { showDrmCheck() }
-        items += "Playback log (Prime, JioHotstar, SonyLIV)" to { showPlaybackLog() }
+        items += "Check for updates (you have ${updater.currentVersion})" to { checkForUpdate(manual = true) }
+        items += "About & diagnostics" to { showAbout() }
         items += "Allow debugging from PC: ${onOff(webDebug)}" to {
             webDebug = !webDebug
             WebView.setWebContentsDebuggingEnabled(webDebug)
@@ -1598,98 +1511,10 @@ class MainActivity : Activity(), CursorView.Host {
                 else "Debugging from PC is off",
             )
         }
-        items += "JioHotstar copy protection: ${if (prefs.hotstarDrm == "laptop") "laptop-like" else "basic (TV's real level)"}" to {
-            prefs.hotstarDrm = if (prefs.hotstarDrm == "laptop") "basic" else "laptop"
-            toast(if (prefs.hotstarDrm == "laptop") "JioHotstar: reports a laptop's level" else "JioHotstar: reports the TV's real level")
-            if (Platforms.forUrl(webView.url)?.id == "hs") webView.reload()
-        }
-        items += "Auto fullscreen video: ${onOff(prefs.autoFullscreen)}" to {
-            prefs.autoFullscreen = !prefs.autoFullscreen
-            webView.reload()
-        }
-        items += "Avoid AV1 codec (smoother on older sticks): ${onOff(prefs.avoidAv1)}" to {
-            prefs.avoidAv1 = !prefs.avoidAv1
-            webView.reload()
-        }
-        items += "YouTube: TV interface ${onOff(prefs.youtubeTv)}" to {
-            prefs.youtubeTv = !prefs.youtubeTv
-            toast(if (prefs.youtubeTv) "YouTube opens in its TV interface" else "YouTube opens as the desktop site")
-            val onYouTube = Platforms.forUrl(webView.url)?.id == "yt"
-            if (onYouTube) open(if (prefs.youtubeTv) YouTubeTv.URL else "https://www.youtube.com/")
-        }
-        items += "Remote: ${if (prefs.highlightNav) "highlight (TV style)" else "pointer"}" to {
-            prefs.highlightNav = !prefs.highlightNav
-            toast(if (prefs.highlightNav) "Remote moves a highlight · hold OK for the pointer" else "Remote moves a pointer")
-            setNavMode(navModeFor(webView.url))
-            webView.reload()
-        }
-        items += "Page size: ${prefs.pageZoom}%" to { choosePageSize() }
-        items += "Desktop site mode: ${onOff(prefs.desktopMode)}" to {
-            prefs.desktopMode = !prefs.desktopMode
-            applyUserAgent(webView.settings)
-            webView.reload()
-        }
-        items += "Update filter lists now" to {
-            toast("Updating filter lists…")
-            filters.updateNow { toast(it) }
-        }
-        items += "Extra filter lists…" to { editExtraLists() }
-        items += "Set this page as home" to {
-            prefs.homeUrl = webView.url ?: Prefs.HOME_DEFAULT
-            toast("Home page set")
-        }
-        items += "Reset home page" to { prefs.homeUrl = Prefs.HOME_DEFAULT }
-        items += "Clear cookies, cache and site data" to {
-            CookieManager.getInstance().removeAllCookies(null)
-            WebStorage.getInstance().deleteAllData()
-            webView.clearCache(true)
-            toast("Browsing data cleared")
-        }
-        items += "Check for updates (you have ${updater.currentVersion})" to { checkForUpdate(manual = true) }
-        items += "About & diagnostics" to { showAbout() }
 
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("myTv")
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
-            .show()
-    }
-
-    private fun choosePageSize() {
-        val sizes = intArrayOf(100, 125, 150, 175)
-        val labels = sizes.map { s ->
-            when (s) {
-                100 -> "100%  (laptop size, most items)"
-                150 -> "150%  (default, TV size)"
-                175 -> "175%  (largest, fewest items)"
-                else -> "$s%"
-            }
-        }.toTypedArray()
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Page size")
-            .setSingleChoiceItems(labels, sizes.indexOf(prefs.pageZoom)) { d, which ->
-                prefs.pageZoom = sizes[which]
-                d.dismiss()
-                webView.reload()
-            }
-            .show()
-    }
-
-    private fun editExtraLists() {
-        val input = EditText(this).apply {
-            setText(prefs.extraLists.joinToString("\n"))
-            hint = "One filter list URL per line"
-            minLines = 3
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_URI
-        }
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Extra filter lists")
-            .setMessage("Added on top of EasyList and the uBlock Origin lists, e.g. a regional list.")
-            .setView(input)
-            .setPositiveButton("Save & update") { _, _ ->
-                prefs.extraLists = input.text.toString().lines()
-                filters.reload { toast(it) }
-            }
-            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -1710,76 +1535,13 @@ class MainActivity : Activity(), CursorView.Host {
             append("Early script injection: ${if (docStartScript) "supported" else "NOT supported (YouTube blocking weaker; update Android System WebView)"}\n")
             append("Client-hint spoofing: ${if (uaMetadataNative) "native" else "JavaScript fallback"}\n")
             append("Fullscreen on this page: $fullscreenApi\n")
-            append("\nDRM (copy protection used by Prime, JioHotstar, SonyLIV)\n")
+            append("\nDRM (copy protection used by Prime, JioHotstar, SonyLIV), the TV itself:\n")
             append(try { DrmCheck.device() } catch (e: Exception) { "TV check failed: ${e.message}\n" })
-            append("What web pages get: Settings → DRM check, on a streaming site\n")
         }
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("About myTv")
             .setMessage(text)
             .setPositiveButton("OK", null)
-            .show()
-    }
-
-    /**
-     * Short DRM screen for the open site: what web pages are given first (the part that decides
-     * whether Prime/JioHotstar/SonyLIV can play), then what the TV itself has.
-     */
-    private fun showDrmCheck() {
-        val tv = try { DrmCheck.device() } catch (e: Exception) { "TV check failed: ${e.message}\n" }
-        if (pageHost.isEmpty()) {
-            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("DRM check")
-                .setMessage("Run this on a streaming site: open JioHotstar (or Prime Video, SonyLIV), then ⚙ Settings → DRM check.\n\nThe TV itself:\n$tv")
-                .setPositiveButton("Open JioHotstar") { _, _ -> Platforms.all.firstOrNull { it.id == "hs" }?.let { openPlatform(it) } }
-                .setNegativeButton("Close", null)
-                .show()
-            return
-        }
-        val site = Domains.registrable(pageHost)
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("DRM check on $site")
-            .setMessage("Asking the page… (a few seconds)\n\nThe TV itself:\n$tv")
-            .setPositiveButton("OK", null)
-            .show()
-        // Asked inside the open page, the way a streaming site asks.
-        webView.evaluateJavascript(DrmCheck.PROBE_JS, null)
-        val started = SystemClock.uptimeMillis()
-        fun poll() {
-            webView.evaluateJavascript(DrmCheck.POLL_JS) { res ->
-                val s = try { org.json.JSONArray("[$res]").optString(0) } catch (_: Exception) { "" }
-                val finished = s.startsWith("D:")
-                val timedOut = SystemClock.uptimeMillis() - started > 10_000
-                if (finished || timedOut) {
-                    val lines = s.drop(2).ifBlank { "no answer from the page" }
-                    val note = if (finished) "" else "\n(no answer after 10 s)"
-                    if (dialog.isShowing) dialog.setMessage("Web pages in myTv:\n$lines$note\n\nThe TV itself:\n$tv")
-                } else {
-                    ui.postDelayed({ poll() }, 400)
-                }
-            }
-        }
-        ui.postDelayed({ poll() }, 400)
-    }
-
-    /**
-     * What the page script noted about copy protection on Prime, JioHotstar and SonyLIV, oldest
-     * first. Made to be photographed after a show fails to start.
-     */
-    private fun showPlaybackLog() {
-        val mode = if (prefs.hotstarDrm == "laptop") "laptop-like" else "basic"
-        val body = PlaybackLog.text().ifEmpty {
-            "Nothing yet. Open Prime Video, JioHotstar or SonyLIV, start a show, then come back here."
-        }
-        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "?" }
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Playback log · myTv $version · JioHotstar: $mode")
-            .setMessage(body)
-            .setPositiveButton("OK", null)
-            .setNeutralButton("Clear") { _, _ ->
-                PlaybackLog.clear()
-                toast("Playback log cleared")
-            }
             .show()
     }
 

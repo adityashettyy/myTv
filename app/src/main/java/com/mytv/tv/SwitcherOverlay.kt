@@ -27,7 +27,7 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
         fun onAction(action: Action)
     }
 
-    enum class Action { HOME, RELOAD, WEBSITE, SHIELD, REMOTE, UPDATE, SETTINGS }
+    enum class Action { SETTINGS }
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
@@ -46,8 +46,8 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
 
     val isShowing get() = visibility == View.VISIBLE
 
-    /** [newVersion]: a newer myTv is known to exist, so the update button leads the actions, in green. */
-    fun show(platforms: List<Platforms.Platform>, currentId: String?, shieldLabel: String, remoteLabel: String?, newVersion: String?) {
+    /** The app tiles and ⚙ Settings only (updates: Settings and the monthly prompt). */
+    fun show(platforms: List<Platforms.Platform>, currentId: String?) {
         panel.removeAllViews()
         panel.addView(label("Switch to", 22f, Color.WHITE, bold = true), wrap().apply { bottomMargin = dp(12) })
 
@@ -71,15 +71,6 @@ class SwitcherOverlay(context: Context, private val listener: Listener) : FrameL
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        if (newVersion != null) {
-            actions.addView(action("⬆  Update to $newVersion", highlight = true) { listener.onAction(Action.UPDATE) })
-        }
-        actions.addView(action("⌂  Home") { listener.onAction(Action.HOME) })
-        actions.addView(action("⟳  Reload") { listener.onAction(Action.RELOAD) })
-        actions.addView(action("⌕  Website or search") { listener.onAction(Action.WEBSITE) })
-        actions.addView(action(shieldLabel) { listener.onAction(Action.SHIELD) })
-        if (remoteLabel != null) actions.addView(action(remoteLabel) { listener.onAction(Action.REMOTE) })
-        if (newVersion == null) actions.addView(action("⬆  Check for updates") { listener.onAction(Action.UPDATE) })
         actions.addView(action("⚙  Settings") { listener.onAction(Action.SETTINGS) })
         // Scrolls sideways if the buttons don't fit (the D-pad focus scrolls it along).
         val actionScroll = HorizontalScrollView(context).apply {
