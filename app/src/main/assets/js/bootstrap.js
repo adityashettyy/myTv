@@ -1754,6 +1754,13 @@
           else if (cmd === 'play') v.play().catch(noop);
           else if (cmd === 'pause') v.pause();
           else if (cmd === 'fullscreen') { fsDone[videoKey(v)] = true; enterFullscreen(v, null); }
+          else if (cmd === 'state') {
+            return { t: v.currentTime, d: isFinite(v.duration) ? v.duration : -1, paused: v.paused };
+          }
+          else if (cmd.indexOf('seekto:') === 0) {
+            var to = parseFloat(cmd.slice(7));
+            if (isFinite(to)) v.currentTime = Math.max(0, isFinite(v.duration) ? Math.min(v.duration - 0.5, to) : to);
+          }
           else if (cmd.indexOf('seek:') === 0) {
             var d = parseFloat(cmd.slice(5));
             if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + d));
@@ -1763,6 +1770,27 @@
         }
       });
     } catch (e) {}
+
+    // A video is being watched (with sound, big on the screen or fullscreen): the app then gives
+    // the remote to the video, like a TV app. Muted previews and trailers don't count. Not on
+    // YouTube, whose TV interface has its own remote handling.
+    if (!/(^|\.)youtube\.com$/.test(location.hostname)) {
+      var bigOn = false;
+      setInterval(function () {
+        var v = activeVideo(), on = false;
+        if (v && v.readyState > 0 && !v.muted && (v.currentTime > 0 || !v.paused)) {
+          var fe = document.fullscreenElement;
+          if (pseudoEl === v || (fe && (fe === v || fe.contains(v)))) on = true;
+          else {
+            var r = v.getBoundingClientRect();
+            var w = Math.min(r.right, W.innerWidth) - Math.max(r.left, 0);
+            var h = Math.min(r.bottom, W.innerHeight) - Math.max(r.top, 0);
+            on = w > 0 && h > 0 && w * h >= W.innerWidth * W.innerHeight * 0.6;
+          }
+        }
+        if (on !== bigOn) { bigOn = on; report(on ? 'vbig-on' : 'vbig-off'); }
+      }, 600);
+    }
   }
 
   // ------------------------------------------------- 6. typing into web text fields
@@ -2017,6 +2045,8 @@
       '[tabindex]:not([tabindex="-1"]),[onclick]';
     var RING = ATTR + '-ring';
     var cur = null, ring = null, ringStyle = null;
+    // The app sent ▼ during a video: the highlight moves over the player's own controls, also in fullscreen.
+    var vidCtl = false;
     // JioHotstar gets its own rules (hs* below): its poster tiles aren't links, a hover opens its
     // side menu and preview cards over the page, and its rows are carousels that slide.
     var HS = /(^|\.)hotstar\.com$/.test(location.hostname);
@@ -2034,6 +2064,8 @@
 
     // The topmost open dialog, if any: the highlight stays inside it, like on a TV.
     function scope() {
+      var fe = document.fullscreenElement;
+      if (fe && fe.tagName !== 'VIDEO') return fe;
       var ds = document.querySelectorAll('[aria-modal="true"],[role="dialog"],[role="alertdialog"],dialog[open]');
       for (var i = ds.length - 1; i >= 0; i--) {
         var r = ds[i].getBoundingClientRect();
@@ -2217,8 +2249,15 @@
       return ((x - ox) / w).toFixed(4) + ',' + ((y - oy) / h).toFixed(4);
     }
 
+    function ringHost() {
+      var fe = document.fullscreenElement;
+      return fe && fe.tagName !== 'VIDEO' ? fe : (document.documentElement || document);
+    }
     function ensureRing() {
-      if (ring && ring.isConnected) return ring;
+      if (ring && ring.isConnected) {
+        if (ring.parentNode !== ringHost()) ringHost().appendChild(ring);
+        return ring;
+      }
       if (!ringStyle) {
         ringStyle = addStyle('[' + RING + ']{position:fixed!important;pointer-events:none!important;' +
           'z-index:2147483646!important;border:4px solid #fff!important;border-radius:10px!important;' +
@@ -2233,13 +2272,13 @@
       ring = document.createElement('div');
       ring.setAttribute(RING, '');
       ring.style.display = 'none';
-      (document.documentElement || document).appendChild(ring);
+      ringHost().appendChild(ring);
       return ring;
     }
 
     function place() {
       if (!ring && !cur) return;
-      var hide = !cur || !cur.isConnected || pseudoEl || document.fullscreenElement;
+      var hide = !cur || !cur.isConnected || pseudoEl || (document.fullscreenElement && !vidCtl);
       ensureRing();
       if (hide) { ring.style.display = 'none'; return; }
       var r = cur.getBoundingClientRect();
@@ -2330,7 +2369,8 @@
       return 'scrolled';
     }
 
-    function move(d) {
+    function move(d, woke) {
+      if (vidCtl && !woke) return wakeThen(function () { move(d, true); });
       if (HS) return hsMove(d, false);
       if (PV) return pvMove(d, false);
       var list = candidates();
@@ -2353,7 +2393,7 @@
     function hsMove(d, slid) {
       // Player page, not fullscreen: Hotstar shows its controls only after the mouse moves over the
       // video. Wake them, then look for the buttons.
-      if (!slid && hsWatch() && !document.fullscreenElement && !pseudoEl) {
+      if (!slid && hsWatch() && (!document.fullscreenElement || vidCtl) && !pseudoEl) {
         var v = hsVideo();
         if (v) {
           report('hover:' + point(v));
@@ -2422,6 +2462,33 @@
         if (a > bestA) { best = vs[i]; bestA = a; }
       }
       return bestA > W.innerWidth * W.innerHeight * 0.2 ? best : null;
+    }
+
+    // The player's controls show only after the mouse moves over the video: move it there first.
+    function wakeThen(fn) {
+      var v = hsVideo();
+      if (!v) { fn(); return 'moved'; }
+      report('hover:' + point(v));
+      setTimeout(fn, 350);
+      return 'slid';
+    }
+
+    // ▼ during a video: highlight the player's main control (play/pause), else the lowest big one.
+    function controls() {
+      // myTv's own stand-in fullscreen hides the page around the video: no buttons to reach.
+      if (pseudoEl) return 'absent';
+      vidCtl = true;
+      return wakeThen(function () {
+        var list = candidates(), best = null, bestS = -Infinity;
+        for (var i = 0; i < list.length; i++) {
+          var r = list[i].r;
+          if (!inView(r) || r.width * r.height > W.innerWidth * W.innerHeight * 0.4) continue;
+          var l = ((list[i].el.getAttribute('aria-label') || '') + ' ' + (list[i].el.textContent || '')).toLowerCase();
+          var sc = r.bottom / W.innerHeight + (/\b(play|pause)\b/.test(l) ? 2 : 0);
+          if (sc > bestS) { best = list[i]; bestS = sc; }
+        }
+        if (best) setCur(best.el, 'down'); else place();
+      });
     }
 
     function lostEl(el) {
@@ -2613,6 +2680,24 @@
       });
     }
 
+    // A title's pop-up opened over the highlighted tile: take the highlight straight to its main
+    // button (Watch Now, Watch First Episode, Resume), instead of leaving it on the tile behind.
+    if (HS) {
+      setInterval(function () {
+        if (!cur || vidCtl) return;
+        var m = hsModal();
+        if (!m || m.contains(cur)) return;
+        var list = candidates(m), best = null, bestA = 0;
+        for (var i = 0; i < list.length; i++) {
+          var l = ((list[i].el.getAttribute('aria-label') || '') + ' ' + (list[i].el.textContent || '')).toLowerCase();
+          var a = list[i].r.width * list[i].r.height;
+          if (/\b(watch|play|resume|continue|start)\b/.test(l) && inView(list[i].r) && a > bestA) { best = list[i]; bestA = a; }
+        }
+        if (!best) best = startItem(list);
+        if (best) setCur(best.el, 'down');
+      }, 400);
+    }
+
     function hsLabel(el) {
       var l = el.getAttribute('aria-label') || '';
       if (!l) { var n = el.querySelector('[aria-label]'); if (n) l = n.getAttribute('aria-label') || ''; }
@@ -2633,7 +2718,9 @@
             report('tap:' + point(cur));
             return 'tap';
           }
-          if (cmd === 'reset') { cur = null; place(); return 'ok'; }
+          if (cmd === 'reset') { cur = null; vidCtl = false; place(); return 'ok'; }
+          if (cmd === 'controls') return controls();
+          if (cmd === 'hide') { vidCtl = false; cur = null; place(); return 'ok'; }
           return move(cmd);
         }
       });

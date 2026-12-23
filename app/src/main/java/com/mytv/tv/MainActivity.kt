@@ -94,6 +94,18 @@ class MainActivity : Activity(), CursorView.Host {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var jsFullscreen = false
+    // A video with sound is playing big on the page (page script 'vbig-on'): the remote controls it.
+    private var bigVideo = false
+    // ▼ during a video handed the remote to the highlight over the player's own controls.
+    private var videoControls = false
+    private var lastVideoKeyAt = 0L
+    private lateinit var videoBar: VideoBar
+    // Holding ◀/▶: direction, where the video will jump to, when the hold began.
+    private var scrubDir = 0
+    private var scrubTarget = 0.0
+    private var scrubStart = 0L
+    private var lastSeekTarget = -1.0
+    private var lastSeekAt = 0L
     private var lastPlayingAt = 0L
     private var lastBackPress = 0L
     private lateinit var updater: Updater
@@ -311,6 +323,9 @@ class MainActivity : Activity(), CursorView.Host {
             }
         })
         root.addView(switcher, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+        videoBar = VideoBar(this)
+        root.addView(videoBar, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
         cursor = CursorView(this, this)
         root.addView(cursor, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -811,6 +826,7 @@ class MainActivity : Activity(), CursorView.Host {
             peekAppsButton()
             if (!docStartScript) view.evaluateJavascript(bootstrapScript, null)
             if (jsFullscreen) onMediaEvent("fs-off")
+            if (bigVideo) onMediaEvent("vbig-off")
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -889,11 +905,11 @@ class MainActivity : Activity(), CursorView.Host {
         // Reports from the TV highlight (page script section 7) and YouTube's TV interface.
         when {
             event.startsWith("tap:") -> {
-                if (navMode == Nav.FOCUS && !inVideoMode()) pagePoint(event.substring(4))?.let { (x, y) -> cursorClick(x, y) }
+                if ((navMode == Nav.FOCUS && !inVideoMode()) || videoControls) pagePoint(event.substring(4))?.let { (x, y) -> cursorClick(x, y) }
                 return
             }
             event.startsWith("hover:") -> {
-                if (navMode == Nav.FOCUS && !inVideoMode()) pagePoint(event.substring(6))?.let { (x, y) -> cursorHover(x, y) }
+                if ((navMode == Nav.FOCUS && !inVideoMode()) || videoControls) pagePoint(event.substring(6))?.let { (x, y) -> cursorHover(x, y) }
                 return
             }
             event == "nav-edge" -> {
@@ -916,6 +932,7 @@ class MainActivity : Activity(), CursorView.Host {
             }
             "fs-on" -> {
                 jsFullscreen = true
+                startVideoState()
                 cursor.setVideoMode(true)
                 updateAppsButton()
             }
@@ -924,6 +941,16 @@ class MainActivity : Activity(), CursorView.Host {
                 if (customView == null) cursor.setVideoMode(false)
                 updateAppsButton()
                 offerPendingUpdate()
+            }
+            "vbig-on" -> {
+                bigVideo = true
+                startVideoState()
+            }
+            "vbig-off" -> {
+                bigVideo = false
+                endVideoControls()
+                stopScrub(commit = false)
+                videoBar.hide()
             }
             "want-fs" -> if (!inVideoMode()) fullscreenWithGesture()
             // The page's DRM request only worked at Widevine's basic level (page script retry).
@@ -956,6 +983,177 @@ class MainActivity : Activity(), CursorView.Host {
     }
 
     private fun inVideoMode() = customView != null || jsFullscreen
+
+    // ============================================================ video remote
+
+    private fun onYouTube(): Boolean {
+        val h = Domains.hostOf(webView.url)
+        return h == "youtube.com" || h.endsWith(".youtube.com")
+    }
+
+    /** The remote belongs to the video: one is playing big (or fullscreen), not on YouTube. */
+    private fun videoRemote() = (bigVideo || inVideoMode()) && !videoControls && !cursor.isActive() && !onYouTube()
+
+    /** ◀/▶ move the video (hold to go faster), OK pauses, ▲ shows the time, ▼ the player's buttons. */
+    private fun videoKey(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        lastVideoKeyAt = SystemClock.uptimeMillis()
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (!down) {
+                    jsCmd("playpause")
+                    videoBar.paused = !videoBar.paused
+                    videoBar.show()
+                    pollVideoSoon()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val dir = if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                if (down) {
+                    if (event.repeatCount == 0) startScrub(dir)
+                } else if (scrubDir == dir) stopScrub(commit = true)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (down && event.repeatCount == 0) { videoBar.show(); pollVideoSoon() }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (down && event.repeatCount == 0) startVideoControls()
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun clampTime(t: Double) = if (videoBar.dur > 0) t.coerceIn(0.0, videoBar.dur - 1) else Math.max(0.0, t)
+
+    private fun startScrub(dir: Int) {
+        val now = SystemClock.uptimeMillis()
+        val base = if (lastSeekTarget >= 0 && now - lastSeekAt < 2500) lastSeekTarget else videoBar.pos
+        scrubDir = dir
+        scrubStart = now
+        scrubTarget = clampTime(base + dir * 10)
+        videoBar.target = scrubTarget
+        videoBar.step = 10
+        videoBar.show(60_000)
+        ui.removeCallbacks(scrubTick)
+        ui.postDelayed(scrubTick, 500)
+    }
+
+    // Held: the jump grows the longer the button is held (10 s, then 30 s, then 1 min steps).
+    private val scrubTick = object : Runnable {
+        override fun run() {
+            if (scrubDir == 0) return
+            val held = SystemClock.uptimeMillis() - scrubStart
+            val step = when {
+                held < 2500 -> 10
+                held < 5000 -> 30
+                else -> 60
+            }
+            scrubTarget = clampTime(scrubTarget + scrubDir * step)
+            videoBar.target = scrubTarget
+            videoBar.step = step
+            videoBar.show(60_000)
+            ui.postDelayed(this, 250)
+        }
+    }
+
+    private fun stopScrub(commit: Boolean) {
+        if (scrubDir == 0) return
+        val dir = scrubDir
+        scrubDir = 0
+        ui.removeCallbacks(scrubTick)
+        videoBar.target = null
+        if (!commit) return
+        if (videoBar.dur > 0) {
+            jsCmd("seekto:" + String.format(java.util.Locale.US, "%.2f", scrubTarget))
+            videoBar.pos = scrubTarget
+        } else {
+            jsCmd("seek:" + (dir * 10))     // live or unknown length: a plain jump
+        }
+        lastSeekTarget = scrubTarget
+        lastSeekAt = SystemClock.uptimeMillis()
+        videoBar.show()
+        pollVideoSoon()
+    }
+
+    private fun startVideoControls() {
+        videoControls = true
+        stopScrub(commit = false)
+        videoBar.hide()
+        val fn = prefs.bridgeName + "_nav"
+        webView.evaluateJavascript("(function(){var f=window['$fn'];return f?f('controls'):'absent';})()") { res ->
+            if (res != null && res.contains("absent")) {
+                // No highlight on this site: the pointer reaches the player's buttons instead.
+                videoControls = false
+                cursor.wake()
+            }
+        }
+        ui.removeCallbacks(controlsIdle)
+        ui.postDelayed(controlsIdle, 8000)
+    }
+
+    private fun controlsKey(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        ui.removeCallbacks(controlsIdle)
+        ui.postDelayed(controlsIdle, 8000)
+        val cmd = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> "up"
+            KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "ok"
+            else -> return false
+        }
+        val fire = if (cmd == "ok") !down else down
+        if (fire) {
+            val fn = prefs.bridgeName + "_nav"
+            webView.evaluateJavascript("(function(){var f=window['$fn'];return f?f('$cmd'):'absent';})()", null)
+        }
+        return true
+    }
+
+    private val controlsIdle = Runnable { endVideoControls() }
+
+    private fun endVideoControls() {
+        ui.removeCallbacks(controlsIdle)
+        if (!videoControls) return
+        videoControls = false
+        val fn = prefs.bridgeName + "_nav"
+        webView.evaluateJavascript("(function(){var f=window['$fn'];return f?f('hide'):'absent';})()", null)
+    }
+
+    // Where the video is, kept fresh while it's being watched (more often while the bar shows).
+    private val videoPoll = object : Runnable {
+        override fun run() {
+            if (!bigVideo && !inVideoMode()) return
+            if (!onYouTube()) jsCmd("state") { res -> readVideoState(res) }
+            ui.postDelayed(this, if (videoBar.showing) 500L else 1500L)
+        }
+    }
+
+    private fun startVideoState() {
+        ui.removeCallbacks(videoPoll)
+        ui.post(videoPoll)
+    }
+
+    private fun pollVideoSoon() {
+        ui.postDelayed({ jsCmd("state") { readVideoState(it) } }, 300)
+    }
+
+    private fun readVideoState(res: String?) {
+        if (res == null || !res.startsWith("{")) return
+        try {
+            val o = org.json.JSONObject(res)
+            if (scrubDir == 0 && SystemClock.uptimeMillis() - lastSeekAt > 1200) videoBar.pos = o.optDouble("t", videoBar.pos)
+            videoBar.dur = o.optDouble("d", -1.0)
+            videoBar.paused = o.optBoolean("paused", false)
+            if (videoBar.showing) videoBar.invalidate()
+        } catch (e: Exception) {
+        }
+    }
 
     private fun jsCmd(cmd: String, cb: ((String?) -> Unit)? = null) {
         val fn = prefs.bridgeName + "_cmd"
@@ -1030,7 +1228,8 @@ class MainActivity : Activity(), CursorView.Host {
                     }
                 } else {
                     ui.removeCallbacks(backHeld)
-                    if (navMode == Nav.KEYS && !inVideoMode()) sendKeyToPage(KeyEvent.KEYCODE_ESCAPE) else handleBack()
+                    if (videoControls) endVideoControls()
+                    else if (navMode == Nav.KEYS && !inVideoMode()) sendKeyToPage(KeyEvent.KEYCODE_ESCAPE) else handleBack()
                 }
                 return true
             }
@@ -1042,6 +1241,13 @@ class MainActivity : Activity(), CursorView.Host {
                 if (down) webView.evaluateJavascript("window.scrollBy(0,window.innerHeight*0.8)", null)
                 return true
             }
+        }
+
+        // A video is being watched (not on YouTube): the remote works like a TV app's.
+        if (videoRemote()) {
+            if (videoKey(event)) return true
+        } else if (videoControls) {
+            if (controlsKey(event)) return true
         }
 
         // Fullscreen video with the pointer hidden: OK = play/pause, left/right = seek.
