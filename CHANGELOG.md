@@ -2,6 +2,11 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.8
+- JioHotstar: found why some shows played and others didn't. This TV can run only one video decoder at a time, and Hotstar takes its trailers and previews off the screen without stopping them, so they kept the decoder and the show couldn't start. myTv now frees the decoder from any video taken off the page, and from a small muted preview while a show plays. The Playback log notes each time. Prime Video gets the same. YouTube is unchanged.
+- Prime Video: the remote's highlight now works like on JioHotstar. ▲ from the top row reaches the bar on top, where ▶ goes along to Search, Profile and Join Prime. OK on the profile button opens its menu and ▼ reaches Sign In. Rows scroll along with the highlight, and row titles, banner arrows and pop-up cards are skipped.
+- JioHotstar: the highlight no longer stops on empty wide boxes (the strip above the banner, the gap under Watch Now). On the player page, outside fullscreen, a press of the remote first wakes Hotstar's controls, then the highlight moves between its buttons instead of framing the empty bar around them.
+
 ## 0.2.7
 - New Settings → "Allow debugging from PC": lets a PC on the same Wi-Fi inspect myTv's pages with Android's debugging tool, to see why a JioHotstar show won't start. Off whenever myTv starts; the TV's own Developer options must also allow debugging.
 - Playback log now also notes the site's own errors (script errors, its player's error codes) and every refused request with the start of the server's answer, and keeps more lines.

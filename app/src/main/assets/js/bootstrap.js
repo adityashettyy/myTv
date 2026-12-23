@@ -1953,6 +1953,64 @@
     })();
   }
 
+  // JioHotstar, Prime Video: many TVs can run only one video decoder at a time. These sites take a
+  // trailer or a preview off the page without unloading it, and it keeps the decoder: the show
+  // that starts next then fails to decode (Android: "Unable to instantiate codec"), or plays only
+  // the ad. A video that stays off the page for a moment is unloaded, which frees the decoder; so is
+  // a small preview playing muted while a big video is on screen. Videos that are only being set
+  // up off the page (never shown yet), and hidden ones (a show waiting behind its ad), are left alone.
+  if (isTop && /(^|\.)(hotstar|primevideo)\.com$/.test(location.hostname)) freeDecoder();
+
+  function freeDecoder() {
+    var seen = [], M = W.HTMLMediaElement && W.HTMLMediaElement.prototype;
+    if (!M) return;
+    function note(v) {
+      if (!v || v.tagName !== 'VIDEO') return;
+      for (var i = 0; i < seen.length; i++) if (seen[i].v === v) return;
+      seen.push({ v: v, shown: false, away: 0 });
+    }
+    try {
+      var d = Object.getOwnPropertyDescriptor(M, 'src');
+      if (d && d.set && d.configurable) {
+        Object.defineProperty(M, 'src', { configurable: true, enumerable: d.enumerable, get: d.get,
+          set: function (val) { note(this); return d.set.call(this, val); } });
+      }
+      var oPlay = M.play;
+      M.play = function () { note(this); return oPlay.apply(this, arguments); };
+    } catch (e) {}
+    function unload(v, why) {
+      plog('freed the video decoder: ' + why);
+      try { v.pause(); } catch (e) {}
+      try { if (v.srcObject) v.srcObject = null; } catch (e) {}
+      try { Element.prototype.removeAttribute.call(v, 'src'); v.load(); } catch (e) {}
+    }
+    function area(v) { var r = v.getBoundingClientRect(); return r.width * r.height; }
+    setInterval(function () {
+      var vs = document.querySelectorAll('video'), screen = W.innerWidth * W.innerHeight, big = null;
+      for (var i = 0; i < vs.length; i++) {
+        note(vs[i]);
+        if (vs[i].readyState > 0 && (vs[i] === document.fullscreenElement || area(vs[i]) > screen * 0.6)) big = vs[i];
+      }
+      for (var j = seen.length - 1; j >= 0; j--) {
+        var s = seen[j], v = s.v;
+        if (v.isConnected) {
+          s.shown = true; s.away = 0;
+          if (big && v !== big && v.readyState > 0 && v.muted && !v.paused && area(v) > 0 && area(v) < screen * 0.4 &&
+            !(document.fullscreenElement && document.fullscreenElement.contains(v))) {
+            unload(v, 'a small preview while a big video plays');
+          }
+          continue;
+        }
+        if (!s.shown) continue;
+        // Off the page: gone for good after two checks in a row (a video moved elsewhere comes back sooner).
+        if (++s.away < 2) continue;
+        if (v.readyState > 0 || v.currentSrc || v.srcObject) unload(v, 'a video taken off the page was still loaded');
+        seen.splice(j, 1);
+      }
+      if (seen.length > 60) seen.splice(0, seen.length - 60);
+    }, 500);
+  }
+
   function tvNav() {
     var SEL = 'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],' +
       '[role="tab"],[role="menuitem"],[role="option"],[role="checkbox"],[role="switch"],[role="gridcell"],' +
@@ -1965,8 +2023,7 @@
     var NSEL = HS ? SEL + ',[data-testid="action"]' : SEL;
     // Prime Video gets its own rules too (pv* below): a fixed bar on top, a rotating banner,
     // rows that scroll sideways, and hovers that open expanded cards and drop-down menus.
-    // Off until they're tested on the TV; Prime uses the general rules meanwhile.
-    var PV = false && /(^|\.)primevideo\.com$/.test(location.hostname);
+    var PV = /(^|\.)primevideo\.com$/.test(location.hostname);
 
     function usable(el, r) {
       if (r.width < 6 || r.height < 6 || el === ring) return false;
@@ -2006,13 +2063,47 @@
 
     function hsKeep(el, cache) {
       if (el.closest(HS_SKIP) || el.querySelector('[data-testid="tray-header-composite-wrapper"]')) return false;
+      // On the player page a wide bar holding several buttons is not an item: its buttons are.
+      var watch = hsWatch();
+      if (watch && hsGroup(el)) return false;
       // A tile's wrapper, its link and the button inside are one item: keep the outermost.
       var up = el.parentElement && el.parentElement.closest(HS_CLICK);
-      if (up && up !== document.body) {
+      if (up && up !== document.body && !(watch && hsGroup(up))) {
         var ur = up.getBoundingClientRect();
         if (ur.width * ur.height < W.innerWidth * W.innerHeight * 0.5) return false;
       }
-      return !hsFaded(el, cache);
+      return !hsFaded(el, cache) && !blank(el, cache);
+    }
+    function hsWatch() { return /\/watch\b/.test(location.pathname); }
+    function hsGroup(el) {
+      var r = el.getBoundingClientRect();
+      return r.width > W.innerWidth * 0.5 && el.querySelectorAll(HS_CLICK).length >= 2;
+    }
+
+    // A wide box with nothing to see in it (an empty strip, a hidden control bar): not an item.
+    // Small items are never checked (icons are drawn many ways), only ones wider than half the screen.
+    function blank(el, cache) {
+      if (el.getBoundingClientRect().width < W.innerWidth * 0.5) return false;
+      if (getComputedStyle(el).backgroundImage !== 'none') return false;
+      var all = el.querySelectorAll('*');
+      if (all.length > 80) return false;
+      for (var i = -1; i < all.length; i++) {
+        var n = i < 0 ? el : all[i];
+        var own = false;
+        if (/^(IMG|SVG|svg|PICTURE|VIDEO|CANVAS)$/.test(n.tagName)) own = true;
+        else for (var t = n.firstChild; t; t = t.nextSibling) if (t.nodeType === 3 && t.nodeValue.trim()) { own = true; break; }
+        if (!own) continue;
+        var r = n.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) continue;
+        var hidden = false;
+        for (var a = n; a && a !== el.parentElement; a = a.parentElement) {
+          var o = cache.get(a);
+          if (o === undefined) { var cs = getComputedStyle(a); o = cs.visibility === 'hidden' ? 0 : parseFloat(cs.opacity); cache.set(a, o); }
+          if (o < 0.1) { hidden = true; break; }
+        }
+        if (!hidden) return false;
+      }
+      return true;
     }
 
     // Player controls and pop-ups that are hidden by fading out a parent.
@@ -2260,6 +2351,16 @@
     var hsBack = null;
 
     function hsMove(d, slid) {
+      // Player page, not fullscreen: Hotstar shows its controls only after the mouse moves over the
+      // video. Wake them, then look for the buttons.
+      if (!slid && hsWatch() && !document.fullscreenElement && !pseudoEl) {
+        var v = hsVideo();
+        if (v) {
+          report('hover:' + point(v));
+          setTimeout(function () { hsMove(d, true); }, 350);
+          return 'slid';
+        }
+      }
       var root = scope(), list = candidates(root), side = [], main = [];
       for (var i = 0; i < list.length; i++) (inSide(list[i].el) ? side : main).push(list[i]);
       // A pop-up opened over the highlighted tile: start again inside it.
@@ -2314,6 +2415,15 @@
       return scrollOn(d);
     }
 
+    function hsVideo() {
+      var vs = document.querySelectorAll('video'), best = null, bestA = 0;
+      for (var i = 0; i < vs.length; i++) {
+        var r = vs[i].getBoundingClientRect(), a = r.width * r.height;
+        if (a > bestA) { best = vs[i]; bestA = a; }
+      }
+      return bestA > W.innerWidth * W.innerHeight * 0.2 ? best : null;
+    }
+
     function lostEl(el) {
       var r = el.getBoundingClientRect();
       return r.bottom <= 0 || r.top >= W.innerHeight || r.right <= 0 || r.left >= W.innerWidth || r.width < 2;
@@ -2361,7 +2471,7 @@
         var ur = up.getBoundingClientRect();
         if (ur.width * ur.height < W.innerWidth * W.innerHeight * 0.5) return false;
       }
-      return !hsFaded(el, cache);
+      return !hsFaded(el, cache) && !blank(el, cache);
     }
     function inTop(el) { return PV && !!el && !!el.closest(PV_TOP); }
     function pvRow(el) { return el.closest(PV_ROW); }
@@ -2394,6 +2504,11 @@
       var b;
       if (inTop(cur)) {
         if (d === 'down') {
+          // An open drop-down (the profile menu with Sign In, the menu, the language list) first.
+          var cr = cur.getBoundingClientRect(), under = [];
+          for (var u = 0; u < top.length; u++) if (top[u].r.top >= cr.bottom - 2) under.push(top[u]);
+          b = pick(under, 'down');
+          if (b) { setCur(b.el, d); return 'moved'; }
           var back = pvBack && pvBack.isConnected && !lostEl(pvBack) ? { el: pvBack } : startItem(main);
           if (back) { setCur(back.el, d); return 'moved'; }
           return scrollOn('down');
