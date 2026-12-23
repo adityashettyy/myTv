@@ -2278,7 +2278,7 @@
 
     function place() {
       if (!ring && !cur) return;
-      var hide = !cur || !cur.isConnected || pseudoEl || (document.fullscreenElement && !vidCtl);
+      var hide = !cur || !cur.isConnected || pseudoEl || (document.fullscreenElement && !vidCtl) || hsWaiting();
       ensureRing();
       if (hide) { ring.style.display = 'none'; return; }
       var r = cur.getBoundingClientRect();
@@ -2682,20 +2682,47 @@
 
     // A title's pop-up opened over the highlighted tile: take the highlight straight to its main
     // button (Watch Now, Watch First Episode, Resume), instead of leaving it on the tile behind.
+    function hsPopJump() {
+      if (!cur || vidCtl) return false;
+      var m = hsModal();
+      if (!m || m.contains(cur)) return false;
+      var list = candidates(m), best = null, bestA = 0;
+      for (var i = 0; i < list.length; i++) {
+        var l = ((list[i].el.getAttribute('aria-label') || '') + ' ' + (list[i].el.textContent || '')).toLowerCase();
+        var a = list[i].r.width * list[i].r.height;
+        if (/\b(watch|play|resume|continue|start)\b/.test(l) && inView(list[i].r) && a > bestA) { best = list[i]; bestA = a; }
+      }
+      if (!best) best = startItem(list);
+      if (best) { setCur(best.el, 'down'); return true; }
+      return false;
+    }
+
+    // A new page or a title's pop-up is still filling in for a moment: the highlight waits 3 s
+    // before it shows (the owner's request, 23 Dec 2026), so it doesn't land on a box that is still
+    // empty or on a spot the page then moves away from. A key pressed meanwhile isn't lost: when
+    // the wait ends the highlight appears where it would have started. Not on the player page,
+    // whose controls answer at once.
+    var hsWaitUntil = 0, hsHeld = null, hsPath = null, hsPop = false, hsWas = false;
+    function hsWaiting() { return HS && !hsWatch() && Date.now() < hsWaitUntil; }
     if (HS) {
       setInterval(function () {
-        if (!cur || vidCtl) return;
-        var m = hsModal();
-        if (!m || m.contains(cur)) return;
-        var list = candidates(m), best = null, bestA = 0;
-        for (var i = 0; i < list.length; i++) {
-          var l = ((list[i].el.getAttribute('aria-label') || '') + ' ' + (list[i].el.textContent || '')).toLowerCase();
-          var a = list[i].r.width * list[i].r.height;
-          if (/\b(watch|play|resume|continue|start)\b/.test(l) && inView(list[i].r) && a > bestA) { best = list[i]; bestA = a; }
+        var p = location.pathname, pop = !!hsModal();
+        if (p !== hsPath || (pop && !hsPop)) hsWaitUntil = Date.now() + 3000;
+        hsPath = p;
+        hsPop = pop;
+        var waiting = hsWaiting();
+        if (waiting) {
+          if (!hsWas) place();
+        } else if (hsWas) {
+          var held = hsHeld;
+          hsHeld = null;
+          if (!hsPopJump() && held && lost()) move(held);
+          place();
+        } else {
+          hsPopJump();
         }
-        if (!best) best = startItem(list);
-        if (best) setCur(best.el, 'down');
-      }, 400);
+        hsWas = waiting;
+      }, 200);
     }
 
     function hsLabel(el) {
@@ -2710,6 +2737,7 @@
           // 'reset' = the site switched to the pointer: let hovers through again.
           hsQuiet = cmd !== 'reset';
           if (cmd === 'ok') {
+            if (hsWaiting()) { hsHeld = hsHeld || 'down'; return 'held'; }
             if (lost()) return move('down');
             if (HS || PV) {
               var root = scope();
@@ -2721,6 +2749,7 @@
           if (cmd === 'reset') { cur = null; vidCtl = false; place(); return 'ok'; }
           if (cmd === 'controls') return controls();
           if (cmd === 'hide') { vidCtl = false; cur = null; place(); return 'ok'; }
+          if (hsWaiting()) { hsHeld = cmd; return 'held'; }
           return move(cmd);
         }
       });

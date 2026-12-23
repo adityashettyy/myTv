@@ -2,6 +2,9 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.11
+- JioHotstar: when a page or a title's pop-up opens, the white highlight now waits 3 seconds before it appears, so it doesn't land on a box that is still loading. A button pressed during the wait isn't lost: the highlight shows up when the wait ends. The player page isn't affected.
+
 ## 0.2.10
 - JioHotstar: its pre-roll ads are blocked again. Hotstar had started showing a 20-second ad before shows from its own ad server, which no public blocking list covers yet. myTv now blocks that server: the ad screen shows for a moment, closes, and the show starts.
 
