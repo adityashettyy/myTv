@@ -30,6 +30,11 @@
 ||inmobi.com^
 ||scorecardresearch.com^
 
+! ---- JioHotstar: its own ad server's video clips and ad pictures (pre-roll ads; no public list has
+! them yet). Blocked, Hotstar closes the ad slot at once and starts the show (tested on a TV, 23 Dec 2026).
+||hesads.akamaized.net^
+||shifu.hotstarext.com^
+
 ! ---- YouTube: ad tracking endpoints
 ||youtube.com/api/stats/ads
 ||youtube.com/pagead/

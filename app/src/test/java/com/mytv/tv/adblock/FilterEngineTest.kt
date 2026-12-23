@@ -25,6 +25,11 @@ class FilterEngineTest {
         assertNull(e.matchRequest("https://i.ytimg.com/vi/abc/hqdefault.jpg", "www.youtube.com", ResType.IMAGE))
         assertNull(e.matchRequest("https://www.youtube.com/youtubei/v1/player?key=x", "www.youtube.com", ResType.UNKNOWN))
         assertNull(e.matchRequest("https://rr3---sn-a5mekn6s.googlevideo.com/videoplayback?expire=1&itag=137", "www.youtube.com", ResType.MEDIA))
+        // JioHotstar's pre-roll ads are blocked; its shows and pictures are not.
+        assertNotNull(e.matchRequest("https://hesads.akamaized.net/ns/1796049547490/c806aa272a94a0ff20cf0a8c858d82a5/master.m3u8", "www.hotstar.com", ResType.MEDIA))
+        assertNotNull(e.matchRequest("https://shifu.hotstarext.com/SOURCE/VOD/cd-2026-12-01/logo.jpg", "www.hotstar.com", ResType.IMAGE))
+        assertNull(e.matchRequest("https://hses5-vod-jiol.cdn.hotstar.com/videos/hotstarint/1/2/v3/3/master-tv-1.mpd", "www.hotstar.com", ResType.MEDIA))
+        assertNull(e.matchRequest("https://img10.hotstar.com/image/upload/f_auto/sources/r1/cms/prod/1.jpg", "www.hotstar.com", ResType.IMAGE))
     }
 
     @Test
