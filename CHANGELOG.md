@@ -2,6 +2,14 @@
 
 Each release's notes come from its section here, and the app shows them when it offers the update.
 
+## 0.2.9
+- While a video plays (with sound, big on the screen or fullscreen), the remote works like a TV app's on every site except YouTube, whose TV interface has its own: no pointer and no highlight.
+  - ◀/▶ go back or forward 10 seconds and show myTv's own time bar (time played, length, progress).
+  - Hold ◀/▶ to move faster: the jump grows from 10 seconds to 30 seconds to a minute the longer you hold, the bar shows where you'll land, and the video jumps there once when you let go.
+  - OK pauses and plays. ▲ shows the time bar.
+  - ▼ brings the highlight onto the player's own buttons (subtitles, audio, next episode, skip intro), also in fullscreen. Back, or 8 seconds without a press, hands the remote back to the video.
+- JioHotstar: when a title's pop-up opens, the highlight goes straight to its main button (Watch Now, Watch First Episode), instead of staying as an empty box on the tile behind it.
+
 ## 0.2.8
 - JioHotstar: found why some shows played and others didn't. This TV can run only one video decoder at a time, and Hotstar takes its trailers and previews off the screen without stopping them, so they kept the decoder and the show couldn't start. myTv now frees the decoder from any video taken off the page, and from a small muted preview while a show plays. The Playback log notes each time. Prime Video gets the same. YouTube is unchanged.
 - Prime Video: the remote's highlight now works like on JioHotstar. ▲ from the top row reaches the bar on top, where ▶ goes along to Search, Profile and Join Prime. OK on the profile button opens its menu and ▼ reaches Sign In. Rows scroll along with the highlight, and row titles, banner arrows and pop-up cards are skipped.
